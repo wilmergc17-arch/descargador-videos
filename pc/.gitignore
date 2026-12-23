@@ -5,4 +5,5 @@ salida/
 version.py
 selftest.txt
 *.spec
+!DescargarVideo.spec
 __pycache__/
