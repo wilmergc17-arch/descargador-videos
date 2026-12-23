@@ -111,6 +111,35 @@ class Order(unittest.TestCase):
             self.run_download("https://www.instagram.com/reel/abc/",
                               {"run_ytdlp": self.fails, "cobalt_download": self.fails})
 
+    def test_youtube_bot_block_tries_other_client_then_browsers(self):
+        seen = []
+
+        def ytdlp(url, quality, out, *a, browser=None, extra=None, **k):
+            seen.append(browser or ("alt" if extra else "normal"))
+            if browser == "edge":
+                (out / "s.mp3").write_bytes(b"x" * 2000)
+                return
+            raise core.YtDlpError("ERROR: [youtube] abc: Sign in to confirm you're not a bot")
+
+        calls, files = self.run_download("https://www.youtube.com/watch?v=abc",
+                                         {"run_ytdlp": ytdlp, "cobalt_download": self.fails})
+        self.assertEqual(seen, ["normal", "alt", "firefox", "edge"])
+        self.assertEqual(files, ["s.mp3"])
+
+    def test_no_browser_tries_without_bot_block(self):
+        seen = []
+
+        def ytdlp(url, quality, out, *a, browser=None, extra=None, **k):
+            seen.append(browser or ("alt" if extra else "normal"))
+            raise core.YtDlpError("ERROR: Video unavailable")
+
+        with self.assertRaises(IOError):
+            self.run_download("https://www.youtube.com/watch?v=abc", {"run_ytdlp": ytdlp, "cobalt_download": self.fails})
+        self.assertEqual(seen, ["normal"])
+
+    def test_bot_hint(self):
+        self.assertIn("robot", core.friendly_error("ERROR: [youtube] x: Sign in to confirm you're not a bot"))
+
 
 if __name__ == "__main__":
     unittest.main()

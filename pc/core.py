@@ -411,7 +411,8 @@ class YtDlpError(Exception):
 
 
 def run_ytdlp(url: str, quality: str, out_dir: Path, progress: Progress, cancel: threading.Event,
-              referer: Optional[str] = None, browser: Optional[str] = None, log=None) -> None:
+              referer: Optional[str] = None, browser: Optional[str] = None, log=None,
+              extra: Optional[List[str]] = None) -> None:
     with _update_lock:  # no usar yt-dlp mientras se está reemplazando el ejecutable
         pass
     cmd = ytdlp_cmd() + [
@@ -431,6 +432,8 @@ def run_ytdlp(url: str, quality: str, out_dir: Path, progress: Progress, cancel:
     cookies = data_dir() / "cookies.txt"
     if not browser and cookies.exists():
         cmd += ["--cookies", str(cookies)]
+    if extra:
+        cmd += extra
     cmd.append(url)
 
     env = dict(os.environ, PYTHONIOENCODING="utf-8")
@@ -771,12 +774,39 @@ def _move_out(files: List[Path], dest: Path) -> List[Path]:
     return out
 
 
+BOT_WORDS = ("not a bot", "confirm you", "confirm that you", "sign in to confirm")
+YOUTUBE_HOSTS = ("youtube.com", "youtu.be", "youtube-nocookie.com")
+# Navegadores que se prueban solos si YouTube pide "confirmar que no eres un robot". Firefox primero:
+# Chrome y Edge nuevos cifran las cookies y a veces yt-dlp no puede leerlas.
+AUTO_BROWSERS = ("firefox", "edge", "chrome", "brave", "opera")
+# Otros "clientes" de YouTube que yt-dlp puede imitar; a veces no piden la verificación.
+YT_ALT_CLIENTS = ["--extractor-args", "youtube:player_client=tv,web_safari,mweb"]
+
+_last_bot_block = [0.0]
+
+
+def is_bot_block(msg: str) -> bool:
+    low = (msg or "").lower()
+    return any(w in low for w in BOT_WORDS)
+
+
+def is_youtube(url: str) -> bool:
+    return host_matches(host_of(url), YOUTUBE_HOSTS)
+
+
+def seconds_since_bot_block() -> float:
+    return time.time() - _last_bot_block[0]
+
+
 def friendly_error(msg: str) -> str:
     line = msg.strip().splitlines()[-1] if msg.strip() else msg
     line = line.replace("ERROR:", "").strip()
     low = line.lower()
     hint = None
-    if any(w in low for w in ("login", "cookies", "sign in", "private", "authentication")):
+    if is_bot_block(low):
+        hint = ("YouTube pidió confirmar que no eres un robot (pasa cuando se bajan muchas canciones seguidas). "
+                "Espera unos minutos, o abre YouTube en Firefox con tu cuenta y elige Firefox en Opciones.")
+    elif any(w in low for w in ("login", "cookies", "sign in", "private", "authentication")):
         hint = ("La red pidió iniciar sesión. Abre Opciones y elige el navegador donde tienes la cuenta abierta "
                 "(Firefox funciona mejor).")
     elif "unsupported url" in low:
@@ -834,12 +864,34 @@ def download(text: str, quality: str, progress: Progress, cancel: threading.Even
     if is_okru(url):
         steps.append(("Ok.ru", okru_step))
     steps.append(("yt-dlp", ytdlp_step))
+    bot = [False]
+
+    def only_if_bot(fn):
+        def step():
+            if not bot[0]:
+                raise IOError("no aplica")
+            fn()
+        return step
+
+    if is_youtube(url):
+        steps.append(("yt-dlp (otro cliente de YouTube)", only_if_bot(
+            lambda: run_ytdlp(url, quality, tmp, progress, cancel, log=ytlog, extra=YT_ALT_CLIENTS))))
     if not tiktok_url:
         steps.append(("TikTok por id", tiktok_by_id))
     steps.append(("respaldo", lambda: cobalt_download(url, quality, tmp, progress, cancel)))
     if browser:
         steps.append((f"yt-dlp con sesión de {browser}",
                       lambda: run_ytdlp(url, quality, tmp, progress, cancel, browser=browser, log=ytlog)))
+    # YouTube pidió verificación y no hay navegador elegido: se prueba la sesión de cada navegador instalado.
+    cfg_auto = load_config().get("navegador_auto")
+    autos = [b for b in ((cfg_auto,) if cfg_auto else ()) + AUTO_BROWSERS if b and b != browser]
+    for b in dict.fromkeys(autos):
+        def with_browser(b=b):
+            run_ytdlp(url, quality, tmp, progress, cancel, browser=b, log=ytlog)
+            cfg = load_config()
+            cfg["navegador_auto"] = b  # la próxima vez se prueba este primero
+            save_config(cfg)
+        steps.append((f"yt-dlp con sesión de {b}", only_if_bot(with_browser)))
 
     errors = []
     try:
@@ -862,6 +914,9 @@ def download(text: str, quality: str, progress: Progress, cancel: threading.Even
             except Cancelled:
                 raise
             except Exception as e:
+                if name.startswith("yt-dlp") and is_bot_block(str(e)):
+                    bot[0] = True
+                    _last_bot_block[0] = time.time()
                 if str(e) != "no aplica":
                     errors.append((name, str(e)))
                     report.append(f"{name}: {str(e)[:500]}")

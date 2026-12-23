@@ -6,6 +6,7 @@ import queue
 import threading
 import time
 import tkinter as tk
+import random
 import webbrowser
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -387,9 +388,11 @@ class ListWindow:
                 overall = (n * 100 + (pct if pct >= 0 else 0)) / len(todo)
                 self.events.put(("status", f"Descargando {n + 1} de {len(todo)}: {it.title or it.query}", overall))
 
+            if n > 0:
+                # Una pausa corta entre canciones: bajar cientos seguidas hace que YouTube pida "no soy un robot".
+                self._wait(random.uniform(3, 7), None)
             try:
-                files = core.download(it.url, quality, prog, self.cancel, browser=core.load_config().get("navegador"),
-                                      dest=dest)
+                files = self._download_with_retries(it, i, quality, prog, dest)
                 it.file = files[0]
                 it.status = "Descargada"
                 ok += 1
@@ -407,6 +410,36 @@ class ListWindow:
             msg += f", {fail} fallaron (doble clic para elegir otro video y vuelve a tocar Descargar todo)"
         self.events.put(("status", msg + f". Carpeta: Descargas\\{core.APP_NAME}\\{dest.name}", 100 if not fail else None))
         self.events.put(("bell",))
+
+    # Si YouTube pide verificación, se espera y se vuelve a intentar la misma canción (cada vez más tiempo).
+    BOT_WAITS = (90, 240, 600)
+
+    def _download_with_retries(self, it, i, quality, prog, dest):
+        for attempt in range(len(self.BOT_WAITS) + 1):
+            try:
+                return core.download(it.url, quality, prog, self.cancel,
+                                     browser=core.load_config().get("navegador"), dest=dest)
+            except core.Cancelled:
+                raise
+            except Exception as e:
+                if not core.is_bot_block(str(e)) or attempt == len(self.BOT_WAITS):
+                    raise
+                wait = self.BOT_WAITS[attempt]
+                it.status = "Esperando…"
+                self.events.put(("row", i))
+                self._wait(wait, "YouTube pidió una pausa (\"no soy un robot\"). Reintento en {s} s…")
+
+    def _wait(self, seconds, message):
+        """Espera sin bloquear la ventana; se puede cancelar. message lleva {s} para la cuenta regresiva."""
+        end = time.time() + seconds
+        while True:
+            left = end - time.time()
+            if left <= 0:
+                return
+            if message:
+                self.events.put(("status", message.format(s=int(left) + 1), None))
+            if self.cancel.wait(min(1.0, left)):
+                raise core.Cancelled()
 
     def _set_status(self, text, pct):
         self.status.configure(text=text)
