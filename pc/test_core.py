@@ -111,31 +111,101 @@ class Order(unittest.TestCase):
             self.run_download("https://www.instagram.com/reel/abc/",
                               {"run_ytdlp": self.fails, "cobalt_download": self.fails})
 
-    def test_youtube_bot_block_tries_other_client_then_browsers(self):
+    def yt_run(self, ytdlp, browser=None, piped=None, invidious=None, url="https://www.youtube.com/watch?v=abcdefghijk"):
         seen = []
 
-        def ytdlp(url, quality, out, *a, browser=None, extra=None, **k):
+        def wrap(url, quality, out, *a, browser=None, extra=None, **k):
             seen.append(browser or ("alt" if extra else "normal"))
+            return ytdlp(out, browser, extra)
+
+        fake = {"run_ytdlp": wrap, "cobalt_download": lambda *a, **k: (seen.append("cobalt"), self.fails())}
+        fake["piped_download"] = piped or (lambda *a, **k: (seen.append("piped"), self.fails()))
+        fake["invidious_download"] = invidious or (lambda *a, **k: (seen.append("invidious"), self.fails()))
+        with mock.patch.object(core, "piped_instances", lambda: ["https://p.example"]), \
+                mock.patch.object(core, "invidious_instances", lambda: ["https://i.example"]):
+            calls, files = self.run_download_b(url, fake, browser)
+        return seen, files
+
+    def run_download_b(self, url, fake, browser):
+        orig = core.download
+        with mock.patch.object(core, "download", lambda *a, **k: orig(*a, browser=browser, **k)):
+            return self.run_download(url, fake)
+
+    BOT = "ERROR: [youtube] abc: Sign in to confirm you're not a bot"
+
+    def test_youtube_order_auto(self):
+        def ytdlp(out, browser, extra):
             if browser == "edge":
                 (out / "s.mp3").write_bytes(b"x" * 2000)
                 return
-            raise core.YtDlpError("ERROR: [youtube] abc: Sign in to confirm you're not a bot")
+            raise core.YtDlpError(self.BOT)
 
-        calls, files = self.run_download("https://www.youtube.com/watch?v=abc",
-                                         {"run_ytdlp": ytdlp, "cobalt_download": self.fails})
-        self.assertEqual(seen, ["normal", "alt", "firefox", "edge"])
+        seen, files = self.yt_run(ytdlp)
+        self.assertEqual(seen, ["normal", "alt", "piped", "invidious", "cobalt", "firefox", "edge"])
         self.assertEqual(files, ["s.mp3"])
 
-    def test_no_browser_tries_without_bot_block(self):
+    def test_alternative_page_saves_the_day(self):
+        def piped(*a, **k):
+            out = next(x for x in a if isinstance(x, Path))
+            (out / "p.m4a").write_bytes(b"x" * 2000)
+
+        seen, files = self.yt_run(lambda o, b, e: (_ for _ in ()).throw(core.YtDlpError(self.BOT)), piped=piped)
+        self.assertEqual(seen, ["normal", "alt"])
+        self.assertEqual(files, ["p.m4a"])
+
+    def test_fixed_browser_order(self):
+        def ok_at_cobalt(*a, **k):
+            out = next(x for x in a if isinstance(x, Path))
+            (out / "c.mp4").write_bytes(b"x" * 2000)
+
         seen = []
 
-        def ytdlp(url, quality, out, *a, browser=None, extra=None, **k):
+        def wrap(url, quality, out, *a, browser=None, extra=None, **k):
             seen.append(browser or ("alt" if extra else "normal"))
+            raise core.YtDlpError(self.BOT)
+
+        with mock.patch.object(core, "piped_instances", lambda: []), \
+                mock.patch.object(core, "invidious_instances", lambda: []):
+            self.run_download_b("https://youtu.be/abcdefghijk",
+                                {"run_ytdlp": wrap, "cobalt_download": ok_at_cobalt}, "chrome")
+        self.assertEqual(seen, ["normal", "chrome", "alt"])
+
+    def test_no_browser_tries_without_bot_block(self):
+        def ytdlp(out, browser, extra):
             raise core.YtDlpError("ERROR: Video unavailable")
 
         with self.assertRaises(IOError):
-            self.run_download("https://www.youtube.com/watch?v=abc", {"run_ytdlp": ytdlp, "cobalt_download": self.fails})
-        self.assertEqual(seen, ["normal"])
+            self.yt_run(ytdlp)
+
+    def test_ninguno(self):
+        seen = []
+
+        def wrap(url, quality, out, *a, browser=None, extra=None, **k):
+            seen.append(browser or ("alt" if extra else "normal"))
+            raise core.YtDlpError(self.BOT)
+
+        with mock.patch.object(core, "piped_instances", lambda: []), \
+                mock.patch.object(core, "invidious_instances", lambda: []), self.assertRaises(IOError):
+            self.run_download_b("https://youtu.be/abcdefghijk",
+                                {"run_ytdlp": wrap, "cobalt_download": self.fails}, "ninguno")
+        self.assertEqual(seen, ["normal", "alt"])
+
+    def test_youtube_id(self):
+        for u in ("https://www.youtube.com/watch?v=abcdefghijk&t=1", "https://youtu.be/abcdefghijk",
+                  "https://youtube.com/shorts/abcdefghijk", "https://music.youtube.com/watch?v=abcdefghijk"):
+            self.assertEqual(core.youtube_id(u), "abcdefghijk")
+        self.assertIsNone(core.youtube_id("https://vimeo.com/1"))
+
+    def test_pick_streams(self):
+        audios = [{"url": "a1", "ext": "webm", "bitrate": 160}, {"url": "a2", "ext": "m4a", "bitrate": 128}]
+        prog = [{"url": "p360", "ext": "mp4", "height": 360}]
+        vonly = [{"url": "v1080", "ext": "mp4", "height": 1080}, {"url": "v2160", "ext": "mp4", "height": 2160}]
+        self.assertEqual(core._pick_streams("audio", audios, prog, vonly), ([("a2", "m4a")], False))
+        with mock.patch.object(core, "ffmpeg_path", lambda: "ffmpeg"):
+            self.assertEqual(core._pick_streams("compatible", audios, prog, vonly)[0][0], ("v1080", "mp4"))
+            self.assertEqual(core._pick_streams("max", audios, prog, vonly)[0][0], ("v2160", "mp4"))
+        with mock.patch.object(core, "ffmpeg_path", lambda: None):
+            self.assertEqual(core._pick_streams("720", audios, prog, vonly), ([("p360", "mp4")], False))
 
     def test_bot_hint(self):
         self.assertIn("robot", core.friendly_error("ERROR: [youtube] x: Sign in to confirm you're not a bot"))

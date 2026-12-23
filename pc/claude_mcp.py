@@ -199,7 +199,7 @@ class Downloader:
             job.status = f"{text.lower()} {pct:.0f}%" if pct >= 0 else text.lower()
 
         job.files = core.download(url, job.quality, prog, threading.Event(),
-                                  browser=core.load_config().get("navegador") or None, dest=dest)
+                                  browser=core.browser_choice(), dest=dest)
         job.status = "terminado"
 
     def summary(self) -> dict:

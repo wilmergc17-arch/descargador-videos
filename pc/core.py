@@ -469,7 +469,7 @@ def to_mp3(files: List[Path]) -> List[Path]:
     ff = ffmpeg_path()
     out = []
     for f in files:
-        if f.suffix.lower() in (".mp3", ".m4a", ".opus", ".jpg", ".jpeg", ".png", ".webp"):
+        if f.suffix.lower() in (".mp3", ".jpg", ".jpeg", ".png", ".webp"):
             out.append(f)
             continue
         if not ff:
@@ -665,6 +665,182 @@ def okru_download(url, out_dir: Path, progress, cancel) -> List[Path]:
     raise IOError("Ok.ru: " + " | ".join(errors))
 
 
+# ---------------------------------------------------------------- páginas alternativas de YouTube
+
+YT_ID = re.compile(r"(?:v=|youtu\.be/|/shorts/|/embed/|/live/|/v/)([A-Za-z0-9_-]{11})")
+
+PIPED_LIST = "https://piped-instances.kavin.rocks/"
+PIPED_DEFAULT = ["https://pipedapi.kavin.rocks", "https://api.piped.private.coffee",
+                 "https://pipedapi.adminforge.de", "https://pipedapi.r4fo.com"]
+INVIDIOUS_LIST = "https://api.invidious.io/instances.json?sort_by=type,health"
+INVIDIOUS_DEFAULT = ["https://inv.nadeko.net", "https://invidious.nerdvpn.de", "https://yewtu.be",
+                     "https://invidious.f5.si"]
+ALT_TRIES = 4  # servidores que se prueban de cada página
+
+
+def youtube_id(url: str) -> Optional[str]:
+    if not is_youtube(url):
+        return None
+    m = YT_ID.search(url)
+    return m.group(1) if m else None
+
+
+def _cached_list(name: str, fetch, default: List[str]) -> List[str]:
+    cache = data_dir() / f"{name}.txt"
+    if cache.exists() and time.time() - cache.stat().st_mtime < 24 * 3600:
+        lst = [l for l in cache.read_text("utf-8").splitlines() if l.strip()]
+        if lst:
+            return lst
+    try:
+        lst = [u.rstrip("/") for u in fetch() if u]
+    except Exception:
+        lst = []
+    # Los servidores conocidos van primero; los del directorio público, después.
+    out = list(dict.fromkeys(default + lst))
+    try:
+        cache.write_text("\n".join(out), "utf-8")
+    except Exception:
+        pass
+    return out
+
+
+def piped_instances() -> List[str]:
+    def fetch():
+        data = json.loads(http_get(PIPED_LIST, {"User-Agent": UA_DESKTOP, "Accept": "application/json"}))
+        return [o.get("api_url") for o in data if isinstance(o, dict) and o.get("api_url")]
+    return _cached_list("piped-instancias", fetch, PIPED_DEFAULT)
+
+
+def invidious_instances() -> List[str]:
+    def fetch():
+        data = json.loads(http_get(INVIDIOUS_LIST, {"User-Agent": UA_DESKTOP, "Accept": "application/json"}))
+        out = []
+        for row in data:
+            if isinstance(row, list) and len(row) == 2 and isinstance(row[1], dict):
+                info = row[1]
+                if info.get("type") == "https" and info.get("api") and info.get("uri"):
+                    out.append(info["uri"])
+        return out
+    return _cached_list("invidious-instancias", fetch, INVIDIOUS_DEFAULT)
+
+
+def _pick_streams(quality: str, audios: List[dict], progressive: List[dict], video_only: List[dict]):
+    """Devuelve [(url, ext)] a bajar. Cada stream: {url, ext, bitrate, height}."""
+    if quality == "audio":
+        if audios:
+            a = max(audios, key=lambda x: (x["ext"] == "m4a", x.get("bitrate") or 0))
+            return [(a["url"], a["ext"])], False
+        if progressive:
+            return [(max(progressive, key=lambda x: x.get("height") or 0)["url"], "mp4")], False
+        raise IOError("sin audio")
+    limit = {"1080": 1080, "720": 720, "480": 480}.get(quality, 1080 if quality == "compatible" else 9999)
+    fit = lambda lst: [x for x in lst if (x.get("height") or 0) <= limit] or lst
+    best_prog = max(fit(progressive), key=lambda x: x.get("height") or 0) if progressive else None
+    vids = [x for x in fit(video_only) if x["ext"] == "mp4"] or fit(video_only)
+    best_v = max(vids, key=lambda x: (x.get("height") or 0, x.get("bitrate") or 0)) if vids else None
+    if best_v and audios and ffmpeg_path() and (not best_prog or (best_v.get("height") or 0) > (best_prog.get("height") or 0)):
+        a = max(audios, key=lambda x: (x["ext"] == "m4a", x.get("bitrate") or 0))
+        return [(best_v["url"], best_v["ext"]), (a["url"], a["ext"])], True
+    if best_prog:
+        return [(best_prog["url"], "mp4")], False
+    raise IOError("sin video")
+
+
+def _ext_of(mime: str) -> str:
+    mime = (mime or "").lower()
+    if "webm" in mime:
+        return "webm"
+    if "audio/mp4" in mime or "m4a" in mime:
+        return "m4a"
+    return "mp4"
+
+
+def _height(label) -> int:
+    m = re.search(r"(\d{3,4})p", str(label or ""))
+    return int(m.group(1)) if m else 0
+
+
+def _save_streams(title: str, vid: str, picks, merge: bool, out_dir: Path, progress, cancel) -> List[Path]:
+    base = f"{safe_name(title, 'YouTube')} [{vid}]"
+    if not merge:
+        url, ext = picks[0]
+        f = out_dir / f"{base}.{ext}"
+        http_save(url, f, progress, cancel, {"User-Agent": UA_DESKTOP})
+        return [f]
+    parts = []
+    for n, (url, ext) in enumerate(picks):
+        part = out_dir / f".parte{n}.{ext}"
+        http_save(url, part, lambda t, p, n=n: progress(t, (n * 100 + max(p, 0)) / 2 if p >= 0 else -1), cancel,
+                  {"User-Agent": UA_DESKTOP})
+        parts.append(part)
+    progress("Uniendo audio y video", -1)
+    out = out_dir / f"{base}.mp4"
+    r = _run([ffmpeg_path(), "-y", "-loglevel", "error", "-i", str(parts[0]), "-i", str(parts[1]),
+              "-c", "copy", str(out)], timeout=900)
+    if r.returncode != 0:  # webm/opus no cabe en mp4 sin convertir el audio
+        r = _run([ffmpeg_path(), "-y", "-loglevel", "error", "-i", str(parts[0]), "-i", str(parts[1]),
+                  "-c:v", "copy", "-c:a", "aac", str(out)], timeout=1800)
+    for p in parts:
+        p.unlink(missing_ok=True)
+    if r.returncode != 0 or not out.exists():
+        raise IOError("no se pudo unir audio y video")
+    return [out]
+
+
+def piped_download(url, quality, out_dir: Path, progress, cancel, base: str) -> List[Path]:
+    vid = youtube_id(url)
+    j = json.loads(http_get(f"{base}/streams/{vid}", {"User-Agent": UA_DESKTOP, "Accept": "application/json"}))
+    if j.get("error"):
+        raise IOError(str(j.get("message") or j.get("error"))[:120])
+    audios = [{"url": a["url"], "ext": _ext_of(a.get("mimeType")), "bitrate": a.get("bitrate")}
+              for a in j.get("audioStreams") or [] if a.get("url")]
+    prog, vonly = [], []
+    for v in j.get("videoStreams") or []:
+        if not v.get("url"):
+            continue
+        item = {"url": v["url"], "ext": _ext_of(v.get("mimeType")), "height": v.get("height") or _height(v.get("quality")),
+                "bitrate": v.get("bitrate")}
+        (vonly if v.get("videoOnly") else prog).append(item)
+    picks, merge = _pick_streams(quality, audios, prog, vonly)
+    return _save_streams(j.get("title") or "", vid, picks, merge, out_dir, progress, cancel)
+
+
+def invidious_download(url, quality, out_dir: Path, progress, cancel, base: str) -> List[Path]:
+    vid = youtube_id(url)
+    # local=true: el video pasa por el servidor de Invidious (los enlaces de Google solo sirven para su IP).
+    j = json.loads(http_get(f"{base}/api/v1/videos/{vid}?local=true", {"User-Agent": UA_DESKTOP,
+                                                                       "Accept": "application/json"}))
+    if j.get("error"):
+        raise IOError(str(j["error"])[:120])
+    absu = lambda u: u if u.startswith("http") else base + u
+    audios, vonly = [], []
+    for f in j.get("adaptiveFormats") or []:
+        if not f.get("url"):
+            continue
+        t = f.get("type") or ""
+        item = {"url": absu(f["url"]), "ext": _ext_of(t), "bitrate": int(f.get("bitrate") or 0),
+                "height": _height(f.get("qualityLabel") or f.get("resolution"))}
+        (audios if t.startswith("audio") else vonly).append(item)
+    prog = [{"url": absu(f["url"]), "ext": "mp4", "height": _height(f.get("qualityLabel") or f.get("resolution"))}
+            for f in j.get("formatStreams") or [] if f.get("url")]
+    picks, merge = _pick_streams(quality, audios, prog, vonly)
+    return _save_streams(j.get("title") or "", vid, picks, merge, out_dir, progress, cancel)
+
+
+def _try_servers(name, servers, fn, out_dir, progress) -> List[Path]:
+    errors = []
+    for base in servers[:ALT_TRIES]:
+        progress(f"Probando {name} ({host_of(base)})", -1)
+        try:
+            return fn(base)
+        except Cancelled:
+            raise
+        except Exception as e:
+            errors.append(f"{host_of(base)}: {str(e)[:70]}")
+            _clear(out_dir)
+    raise IOError(" | ".join(errors) or "sin servidores")
+
+
 # ---------------------------------------------------------------- cobalt
 
 COBALT_LISTS = ["https://instances.cobalt.best/api/instances.json",
@@ -779,6 +955,23 @@ YOUTUBE_HOSTS = ("youtube.com", "youtu.be", "youtube-nocookie.com")
 # Navegadores que se prueban solos si YouTube pide "confirmar que no eres un robot". Firefox primero:
 # Chrome y Edge nuevos cifran las cookies y a veces yt-dlp no puede leerlas.
 AUTO_BROWSERS = ("firefox", "edge", "chrome", "brave", "opera")
+BROWSER_NAMES = {"firefox": "Firefox", "edge": "Microsoft Edge", "chrome": "Google Chrome",
+                 "brave": "Brave", "opera": "Opera"}
+# Opciones del selector "Navegador": automático, uno fijo o ninguno.
+BROWSER_CHOICES = {"auto": "Automático", **BROWSER_NAMES, "ninguno": "Ninguno"}
+
+
+def browser_choice() -> str:
+    """Lo elegido en el selector. Versiones anteriores guardaban "" para "No usar" pero igual probaban todos."""
+    b = load_config().get("navegador") or "auto"
+    return b if b in BROWSER_CHOICES else "auto"
+
+
+def browser_label(key: str) -> str:
+    if key == "auto":
+        found = load_config().get("navegador_auto")
+        return "Automático" + (f" (último que sirvió: {BROWSER_NAMES[found]})" if found in BROWSER_NAMES else "")
+    return BROWSER_CHOICES.get(key, key)
 # Otros "clientes" de YouTube que yt-dlp puede imitar; a veces no piden la verificación.
 YT_ALT_CLIENTS = ["--extractor-args", "youtube:player_client=tv,web_safari,mweb"]
 
@@ -792,6 +985,11 @@ def is_bot_block(msg: str) -> bool:
 
 def is_youtube(url: str) -> bool:
     return host_matches(host_of(url), YOUTUBE_HOSTS)
+
+
+def _needs_login(msg: str) -> bool:
+    low = (msg or "").lower()
+    return any(w in low for w in ("login", "log in", "cookies", "sign in", "age-restricted", "private video"))
 
 
 def seconds_since_bot_block() -> float:
@@ -873,25 +1071,43 @@ def download(text: str, quality: str, progress: Progress, cancel: threading.Even
             fn()
         return step
 
-    if is_youtube(url):
-        steps.append(("yt-dlp (otro cliente de YouTube)", only_if_bot(
-            lambda: run_ytdlp(url, quality, tmp, progress, cancel, log=ytlog, extra=YT_ALT_CLIENTS))))
-    if not tiktok_url:
-        steps.append(("TikTok por id", tiktok_by_id))
-    steps.append(("respaldo", lambda: cobalt_download(url, quality, tmp, progress, cancel)))
-    if browser:
-        steps.append((f"yt-dlp con sesión de {browser}",
-                      lambda: run_ytdlp(url, quality, tmp, progress, cancel, browser=browser, log=ytlog)))
-    # YouTube pidió verificación y no hay navegador elegido: se prueba la sesión de cada navegador instalado.
-    cfg_auto = load_config().get("navegador_auto")
-    autos = [b for b in ((cfg_auto,) if cfg_auto else ()) + AUTO_BROWSERS if b and b != browser]
-    for b in dict.fromkeys(autos):
-        def with_browser(b=b):
+    def with_browser(b):
+        def step():
             run_ytdlp(url, quality, tmp, progress, cancel, browser=b, log=ytlog)
             cfg = load_config()
             cfg["navegador_auto"] = b  # la próxima vez se prueba este primero
             save_config(cfg)
-        steps.append((f"yt-dlp con sesión de {b}", only_if_bot(with_browser)))
+        return step
+
+    # browser: "auto" (o None/""), uno de AUTO_BROWSERS, o "ninguno".
+    choice = browser or "auto"
+    fixed = choice if choice in AUTO_BROWSERS else None
+    yt = youtube_id(url) is not None
+    if fixed:  # el navegador elegido va justo después del primer intento
+        steps.append((f"yt-dlp con sesión de {BROWSER_NAMES[fixed]}", with_browser(fixed)))
+    if yt:
+        steps.append(("yt-dlp (otro cliente de YouTube)",
+                      lambda: run_ytdlp(url, quality, tmp, progress, cancel, log=ytlog, extra=YT_ALT_CLIENTS)))
+    if choice == "auto" and yt:
+        # Con YouTube bloqueando, la sesión del navegador que ya sirvió antes es lo más confiable.
+        last = load_config().get("navegador_auto")
+        if last in AUTO_BROWSERS:
+            steps.append((f"yt-dlp con sesión de {BROWSER_NAMES[last]}", only_if_bot(with_browser(last))))
+    if yt:
+        steps.append(("Piped", lambda: _try_servers(
+            "Piped", piped_instances(), lambda b: piped_download(url, quality, tmp, progress, cancel, b), tmp, progress)))
+        steps.append(("Invidious", lambda: _try_servers(
+            "Invidious", invidious_instances(), lambda b: invidious_download(url, quality, tmp, progress, cancel, b),
+            tmp, progress)))
+    if not tiktok_url:
+        steps.append(("TikTok por id", tiktok_by_id))
+    steps.append(("cobalt", lambda: cobalt_download(url, quality, tmp, progress, cancel)))
+    if choice == "auto":
+        # Último recurso: la sesión de cada navegador instalado (solo si la red pidió verificación o cuenta).
+        last = load_config().get("navegador_auto") if yt else None
+        for b in AUTO_BROWSERS:
+            if b != last:
+                steps.append((f"yt-dlp con sesión de {BROWSER_NAMES[b]}", only_if_bot(with_browser(b))))
 
     errors = []
     try:
@@ -914,7 +1130,7 @@ def download(text: str, quality: str, progress: Progress, cancel: threading.Even
             except Cancelled:
                 raise
             except Exception as e:
-                if name.startswith("yt-dlp") and is_bot_block(str(e)):
+                if name.startswith("yt-dlp") and (is_bot_block(str(e)) or _needs_login(str(e))):
                     bot[0] = True
                     _last_bot_block[0] = time.time()
                 if str(e) != "no aplica":

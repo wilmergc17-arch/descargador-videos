@@ -12,6 +12,8 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import messagebox, ttk
 
+from navegador_ui import BROWSER_HELP, browser_combo
+
 import core
 import musica
 
@@ -20,16 +22,6 @@ try:
     from version import VERSION  # generado al compilar
 except Exception:
     pass
-
-BROWSERS = {
-    "": "No usar",
-    "firefox": "Firefox",
-    "edge": "Microsoft Edge",
-    "chrome": "Google Chrome",
-    "brave": "Brave",
-    "opera": "Opera",
-}
-
 
 class App:
     def __init__(self, root: tk.Tk, initial: str | None):
@@ -80,6 +72,12 @@ class App:
         self.quality.current(self.quality_keys.index(q) if q in self.quality_keys else 0)
         self.quality.bind("<<ComboboxSelected>>", lambda e: self._save())
         self.quality.pack(side="left", padx=6)
+
+        row3 = ttk.Frame(main)
+        row3.pack(fill="x", pady=(6, 0))
+        ttk.Label(row3, text="Navegador:").pack(side="left")
+        self.browser = browser_combo(row3)
+        self.browser.pack(side="left", padx=6)
 
         btns = ttk.Frame(main)
         btns.pack(fill="x", pady=12)
@@ -265,14 +263,8 @@ class App:
         f = ttk.Frame(win, padding=16)
         f.pack(fill="both")
         ttk.Label(f, text="Videos privados o que piden cuenta", font=("Segoe UI", 10, "bold")).pack(anchor="w")
-        ttk.Label(f, wraplength=380, text=(
-            "Si una red pide iniciar sesión, la app puede usar la sesión que ya tienes abierta en tu navegador. "
-            "Solo se usa cuando lo demás falla. Firefox es el que mejor funciona; con Chrome o Edge "
-            "a veces hay que cerrar el navegador antes.")).pack(anchor="w", pady=(2, 6))
-        keys = list(BROWSERS)
-        combo = ttk.Combobox(f, state="readonly", values=[BROWSERS[k] for k in keys])
-        cur = self.cfg.get("navegador", "")
-        combo.current(keys.index(cur) if cur in keys else 0)
+        ttk.Label(f, wraplength=380, text=BROWSER_HELP).pack(anchor="w", pady=(2, 6))
+        combo = browser_combo(f, width=40)
         combo.pack(anchor="w")
 
         ttk.Label(f, text="Motor de descarga", font=("Segoe UI", 10, "bold")).pack(anchor="w", pady=(14, 0))
@@ -293,11 +285,10 @@ class App:
 
         def ok():
             self.cfg = core.load_config()
-            self.cfg["navegador"] = keys[combo.current()]
-            core.save_config(self.cfg)
+            self.browser.refresh()
             win.destroy()
 
-        ttk.Button(f, text="Guardar", command=ok).pack(anchor="e", pady=(12, 0))
+        ttk.Button(f, text="Cerrar", command=ok).pack(anchor="e", pady=(12, 0))
 
     def _set_status(self, text, pct):
         self.status.configure(text=text)
@@ -387,7 +378,7 @@ class App:
             self.events.put(("busy", True))
             prog = lambda t, p: self.events.put(("progress", t, p))
             try:
-                browser = core.load_config().get("navegador") or None
+                browser = core.browser_choice()
                 if not core.extract_url(text):  # nombre de canción: se busca en YouTube
                     prog(f"Buscando \"{text[:50]}\" en YouTube", -1)
                     url, best = musica.search_to_url(text)

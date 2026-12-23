@@ -13,6 +13,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
 import core
+from navegador_ui import browser_combo
 import musica
 
 SEARCH_THREADS = 3
@@ -88,6 +89,9 @@ class ListWindow:
         q = app.cfg.get("lista_calidad", "audio")
         self.quality.current(self.q_keys.index(q) if q in self.q_keys else 0)
         self.quality.pack(side="left", padx=6)
+        ttk.Label(row, text="Navegador:").pack(side="left", padx=(10, 0))
+        self.browser = browser_combo(row, width=30)
+        self.browser.pack(side="left", padx=6)
         self.cancel_btn = ttk.Button(row, text="Cancelar", command=self.cancel.set, state="disabled")
         self.cancel_btn.pack(side="right")
         self.dl_btn = ttk.Button(row, text="⬇  Descargar todo", style="Big.TButton", command=self.download_all)
@@ -386,7 +390,8 @@ class ListWindow:
                 it.status = f"{pct:.0f}%" if pct >= 0 else (text[:18] + "…")
                 self.events.put(("row", i))
                 overall = (n * 100 + (pct if pct >= 0 else 0)) / len(todo)
-                self.events.put(("status", f"Descargando {n + 1} de {len(todo)}: {it.title or it.query}", overall))
+                extra = "" if pct >= 0 else f"  ·  {text}"
+                self.events.put(("status", f"Descargando {n + 1} de {len(todo)}: {it.title or it.query}{extra}", overall))
 
             if n > 0:
                 # Una pausa corta entre canciones: bajar cientos seguidas hace que YouTube pida "no soy un robot".
@@ -418,7 +423,7 @@ class ListWindow:
         for attempt in range(len(self.BOT_WAITS) + 1):
             try:
                 return core.download(it.url, quality, prog, self.cancel,
-                                     browser=core.load_config().get("navegador"), dest=dest)
+                                     browser=core.browser_choice(), dest=dest)
             except core.Cancelled:
                 raise
             except Exception as e:

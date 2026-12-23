@@ -3,7 +3,7 @@
 #   DescargarVideo.exe         la ventana normal
 #   DescargarVideo-Claude.exe  la conexión con Claude (servidor MCP por consola; lo abre Claude Desktop)
 
-a = Analysis(['app.py'], hiddenimports=['openpyxl', 'lista', 'claude_mcp', 'musica'])
+a = Analysis(['app.py'], hiddenimports=['openpyxl', 'lista', 'claude_mcp', 'musica', 'navegador_ui'])
 b = Analysis(['claude_mcp.py'], hiddenimports=['openpyxl'], excludes=['tkinter'])
 
 pyz_a = PYZ(a.pure)
