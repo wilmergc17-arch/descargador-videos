@@ -1,0 +1,440 @@
+"""Ventana "Lista de canciones": importar un Excel, buscar cada canción en YouTube y bajarlas en MP3 (o video)."""
+
+from __future__ import annotations
+
+import queue
+import threading
+import time
+import tkinter as tk
+import webbrowser
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from tkinter import filedialog, messagebox, simpledialog, ttk
+
+import core
+import musica
+
+SEARCH_THREADS = 3
+
+
+class ListWindow:
+    def __init__(self, app, items=None, name="Lista"):
+        self.app = app
+        self.root = app.root
+        self.items: list[musica.Item] = []
+        self.name = name
+        self.events: "queue.Queue[tuple]" = queue.Queue()
+        self.cancel = threading.Event()
+        self.busy = False
+
+        self.win = win = tk.Toplevel(self.root)
+        win.title("Lista de canciones")
+        win.geometry("900x560")
+        win.minsize(700, 420)
+        win.protocol("WM_DELETE_WINDOW", self.close)
+
+        f = ttk.Frame(win, padding=12)
+        f.pack(fill="both", expand=True)
+
+        ttk.Label(f, text="Lista de canciones", style="Title.TLabel").pack(anchor="w")
+        ttk.Label(f, wraplength=860, text=(
+            "Importa un Excel con los nombres de las canciones (una por fila; si tiene columnas \"Canción\" y "
+            "\"Artista\" se usan las dos). Cada una se busca sola en YouTube y se elige la versión original. "
+            "Doble clic en una fila para cambiar el video elegido.")).pack(anchor="w", pady=(2, 8))
+
+        top = ttk.Frame(f)
+        top.pack(fill="x")
+        ttk.Button(top, text="📂  Importar Excel…", command=self.import_file).pack(side="left")
+        ttk.Button(top, text="Pegar lista", command=self.paste_list).pack(side="left", padx=4)
+        ttk.Button(top, text="Agregar canción", command=self.add_one).pack(side="left")
+        ttk.Button(top, text="Guardar resultados…", command=self.save).pack(side="left", padx=4)
+        ttk.Button(top, text="Vaciar", command=self.clear).pack(side="left")
+        self.auto = tk.BooleanVar(value=app.cfg.get("lista_auto_buscar", True))
+        ttk.Checkbutton(top, text="Buscar al importar", variable=self.auto).pack(side="right")
+
+        cols = ("n", "query", "found", "dur", "status")
+        tf = ttk.Frame(f)
+        tf.pack(fill="both", expand=True, pady=8)
+        self.tree = ttk.Treeview(tf, columns=cols, show="headings", selectmode="extended")
+        for c, text, w, st in (("n", "#", 40, False), ("query", "Canción buscada", 230, True),
+                               ("found", "Encontrado en YouTube", 330, True), ("dur", "Duración", 70, False),
+                               ("status", "Estado", 140, False)):
+            self.tree.heading(c, text=text)
+            self.tree.column(c, width=w, stretch=st, anchor="w" if st else "center")
+        sb = ttk.Scrollbar(tf, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=sb.set)
+        self.tree.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+        self.tree.tag_configure("ok", foreground="#137333")
+        self.tree.tag_configure("bad", foreground="#c5221f")
+        self.tree.tag_configure("work", foreground="#1a73e8")
+        self.tree.bind("<Double-Button-1>", lambda e: self.change_result())
+        self.tree.bind("<Delete>", lambda e: self.remove())
+        self.tree.bind("<Button-3>", self._menu)
+
+        self.menu = tk.Menu(win, tearoff=0)
+        self.menu.add_command(label="Cambiar video elegido…", command=self.change_result)
+        self.menu.add_command(label="Editar búsqueda…", command=self.edit_query)
+        self.menu.add_command(label="Abrir en YouTube", command=self.open_youtube)
+        self.menu.add_separator()
+        self.menu.add_command(label="Quitar de la lista", command=self.remove)
+
+        row = ttk.Frame(f)
+        row.pack(fill="x")
+        ttk.Label(row, text="Formato:").pack(side="left")
+        self.q_keys = ["audio"] + [k for k in core.QUALITIES if k != "audio"]
+        self.quality = ttk.Combobox(row, state="readonly", width=28, values=[core.QUALITIES[k] for k in self.q_keys])
+        q = app.cfg.get("lista_calidad", "audio")
+        self.quality.current(self.q_keys.index(q) if q in self.q_keys else 0)
+        self.quality.pack(side="left", padx=6)
+        self.cancel_btn = ttk.Button(row, text="Cancelar", command=self.cancel.set, state="disabled")
+        self.cancel_btn.pack(side="right")
+        self.dl_btn = ttk.Button(row, text="⬇  Descargar todo", style="Big.TButton", command=self.download_all)
+        self.dl_btn.pack(side="right", padx=6)
+        self.search_btn = ttk.Button(row, text="🔎  Buscar en YouTube", command=self.search_all)
+        self.search_btn.pack(side="right")
+
+        self.status = ttk.Label(f, text="Importa un Excel para empezar.", wraplength=860)
+        self.status.pack(anchor="w", pady=(8, 2))
+        self.bar = ttk.Progressbar(f, mode="determinate", maximum=100)
+        self.bar.pack(fill="x")
+        bottom = ttk.Frame(f)
+        bottom.pack(fill="x", pady=(6, 0))
+        ttk.Button(bottom, text="Abrir carpeta", command=self.open_folder).pack(side="left")
+
+        win.after(100, self._poll)
+        if items:
+            self.add_items(items, name)
+
+    # ------------------------------------------------------------ lista
+
+    def dest(self) -> Path:
+        d = core.downloads_dir() / core.safe_name(self.name, "Lista")
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    def add_items(self, items, name=None, search=None):
+        if name and not self.items:
+            self.name = name
+        known = {(it.url or musica._plain(it.query)) for it in self.items}
+        new = [it for it in items if (it.url or musica._plain(it.query)) not in known]
+        self.items += new
+        self._refresh()
+        self._set_status(f"{len(new)} canciones agregadas ({len(self.items)} en total). "
+                         f"Se guardarán en Descargas\\{core.APP_NAME}\\{core.safe_name(self.name, 'Lista')}.", None)
+        if new and (self.auto.get() if search is None else search):
+            self.search_all()
+
+    def _row(self, i, it):
+        tag = ("ok" if it.status in ("Encontrada", "Descargada", "Enlace directo", "Elegida a mano") else
+               "bad" if it.status.startswith(("Sin", "Error", "Falló")) else
+               "work" if it.status.endswith("…") or "%" in it.status else "")
+        found = it.title + (f"  ·  {it.channel}" if it.channel else "")
+        return (i + 1, it.query, found, musica.fmt_duration(it.duration), it.status), (tag,)
+
+    def _refresh(self):
+        self.tree.delete(*self.tree.get_children())
+        for i, it in enumerate(self.items):
+            values, tags = self._row(i, it)
+            self.tree.insert("", "end", iid=str(i), values=values, tags=tags)
+
+    def _update(self, i):
+        if 0 <= i < len(self.items) and self.tree.exists(str(i)):
+            values, tags = self._row(i, self.items[i])
+            self.tree.item(str(i), values=values, tags=tags)
+
+    def _selected(self) -> list[int]:
+        return [int(s) for s in self.tree.selection()]
+
+    def _menu(self, e):
+        row = self.tree.identify_row(e.y)
+        if row:
+            if row not in self.tree.selection():
+                self.tree.selection_set(row)
+            self.menu.tk_popup(e.x_root, e.y_root)
+
+    # ------------------------------------------------------------ botones
+
+    def import_file(self):
+        path = filedialog.askopenfilename(parent=self.win, title="Elige el Excel con las canciones", filetypes=[
+            ("Excel o CSV", "*.xlsx *.xlsm *.xls *.csv *.txt"), ("Todos los archivos", "*.*")])
+        if not path:
+            return
+        try:
+            items = musica.read_file(Path(path))
+        except Exception as e:
+            messagebox.showerror("No se pudo leer el archivo", str(e), parent=self.win)
+            return
+        if not items:
+            messagebox.showwarning("Lista vacía", "No encontré nombres de canciones en ese archivo.", parent=self.win)
+            return
+        self.add_items(items, Path(path).stem)
+
+    def paste_list(self):
+        dlg = tk.Toplevel(self.win)
+        dlg.title("Pegar lista")
+        dlg.geometry("520x380")
+        ttk.Label(dlg, padding=8, wraplength=500, text=(
+            "Escribe o pega una canción por línea (también puedes copiar las celdas desde Excel). "
+            "Ejemplo: Juan Gabriel - Querida")).pack(anchor="w")
+        txt = tk.Text(dlg, wrap="none", font=("Segoe UI", 10))
+        txt.pack(fill="both", expand=True, padx=8)
+        try:
+            clip = self.root.clipboard_get()
+            if "\n" in clip.strip():
+                txt.insert("1.0", clip)
+        except tk.TclError:
+            pass
+
+        def ok():
+            items = musica.items_from_text(txt.get("1.0", "end"))
+            dlg.destroy()
+            if items:
+                self.add_items(items, "Lista " + time.strftime("%Y-%m-%d"))
+
+        ttk.Button(dlg, text="Agregar", command=ok).pack(anchor="e", padx=8, pady=8)
+        txt.focus_set()
+
+    def add_one(self):
+        q = simpledialog.askstring("Agregar canción", "Nombre de la canción (y artista):", parent=self.win)
+        if q and q.strip():
+            self.add_items(musica.items_from_text(q.strip()), "Lista " + time.strftime("%Y-%m-%d"), search=True)
+
+    def save(self):
+        if not self.items:
+            return
+        path = filedialog.asksaveasfilename(parent=self.win, defaultextension=".xlsx",
+                                            initialfile=f"{core.safe_name(self.name, 'Lista')} - resultados.xlsx",
+                                            filetypes=[("Excel", "*.xlsx")])
+        if path:
+            try:
+                musica.save_results(self.items, Path(path))
+                self._set_status(f"Resultados guardados en {path}", None)
+            except Exception as e:
+                messagebox.showerror("No se pudo guardar", str(e), parent=self.win)
+
+    def clear(self):
+        if self.busy:
+            return
+        self.items = []
+        self.name = "Lista"
+        self._refresh()
+        self._set_status("Lista vacía.", None)
+
+    def remove(self):
+        if self.busy:
+            return
+        for i in sorted(self._selected(), reverse=True):
+            del self.items[i]
+        self._refresh()
+
+    def edit_query(self):
+        sel = self._selected()
+        if not sel or self.busy:
+            return
+        it = self.items[sel[0]]
+        q = simpledialog.askstring("Editar búsqueda", "Buscar en YouTube:", initialvalue=it.query, parent=self.win)
+        if q and q.strip():
+            it.query, it.url, it.title, it.channel, it.duration = q.strip(), None, "", "", None
+            it.status, it.candidates = "Pendiente", []
+            self._update(sel[0])
+            self._start(self._search_job, [sel[0]])
+
+    def open_youtube(self):
+        for i in self._selected():
+            if self.items[i].url:
+                webbrowser.open(self.items[i].url)
+
+    def change_result(self):
+        sel = self._selected()
+        if not sel:
+            return
+        idx = sel[0]
+        it = self.items[idx]
+        if not it.candidates:
+            if not self.busy:
+                self._start(self._search_job, [idx])
+            return
+        dlg = tk.Toplevel(self.win)
+        dlg.title("Elegir video")
+        dlg.geometry("640x300")
+        ttk.Label(dlg, padding=8, text=f"Resultados para: {it.query}").pack(anchor="w")
+        lb = tk.Listbox(dlg, font=("Segoe UI", 10), activestyle="none")
+        lb.pack(fill="both", expand=True, padx=8)
+        for c in it.candidates:
+            mark = "✔ " if c["url"] == it.url else "    "
+            lb.insert("end", f"{mark}{c['title']}  ·  {c.get('channel', '')}  ({musica.fmt_duration(c.get('duration'))})")
+        row = ttk.Frame(dlg, padding=8)
+        row.pack(fill="x")
+
+        def pick():
+            s = lb.curselection()
+            if s:
+                musica.choose(it, it.candidates[s[0]])
+                it.status = "Elegida a mano"
+                self._update(idx)
+            dlg.destroy()
+
+        def listen():
+            s = lb.curselection()
+            if s:
+                webbrowser.open(it.candidates[s[0]]["url"])
+
+        lb.bind("<Double-Button-1>", lambda e: pick())
+        ttk.Button(row, text="Usar este", command=pick).pack(side="right")
+        ttk.Button(row, text="Ver en YouTube", command=listen).pack(side="right", padx=6)
+
+    def search_all(self):
+        todo = [i for i, it in enumerate(self.items) if not it.url and not it.status.startswith("Sin")]
+        if not todo:
+            self._set_status("Todas las canciones ya tienen video elegido.", None)
+            return
+        self._start(self._search_job, todo)
+
+    def download_all(self):
+        sel = self._selected()
+        idx = sel if len(sel) > 1 else list(range(len(self.items)))
+        todo = [i for i in idx if self.items[i].status != "Descargada"]
+        if not todo:
+            self._set_status("No hay nada pendiente por descargar.", None)
+            return
+        cfg = core.load_config()
+        cfg["lista_calidad"] = self.q_keys[self.quality.current()]
+        cfg["lista_auto_buscar"] = bool(self.auto.get())
+        core.save_config(cfg)
+        self._start(self._download_job, todo, self.q_keys[self.quality.current()])
+
+    def open_folder(self):
+        core.open_path(self.dest() if self.items else core.downloads_dir())
+
+    def close(self):
+        if self.busy and not messagebox.askyesno("Cerrar", "Todavía se está trabajando en la lista. ¿Cancelar y cerrar?",
+                                                 parent=self.win):
+            return
+        self.cancel.set()
+        self.win.destroy()
+        self.app.list_window = None
+
+    # ------------------------------------------------------------ trabajo en segundo plano
+
+    def _start(self, job, *args):
+        if self.busy:
+            self._set_status("Espera a que termine lo que está en curso (o toca Cancelar).", None)
+            return
+        self.busy = True
+        self.cancel.clear()
+        for b in (self.search_btn, self.dl_btn):
+            b.configure(state="disabled")
+        self.cancel_btn.configure(state="normal")
+        threading.Thread(target=self._run, args=(job, args), daemon=True).start()
+
+    def _run(self, job, args):
+        try:
+            job(*args)
+        except core.Cancelled:
+            self.events.put(("status", "Cancelado.", None))
+        except Exception as e:
+            self.events.put(("status", f"Error: {e}", None))
+        finally:
+            self.events.put(("idle",))
+
+    def _search_one(self, i):
+        if self.cancel.is_set():
+            return
+        it = self.items[i]
+        it.status = "Buscando…"
+        self.events.put(("row", i))
+        try:
+            musica.find(it)
+        except Exception as e:
+            it.status = "Error al buscar"
+            it.title = str(e)[:120]
+        self.events.put(("row", i))
+
+    def _search_job(self, idx):
+        total = len(idx)
+        done = [0]
+
+        def one(i):
+            self._search_one(i)
+            done[0] += 1
+            self.events.put(("status", f"Buscando en YouTube… {done[0]} de {total}", done[0] * 100 / total))
+
+        self.events.put(("status", f"Buscando {total} canciones en YouTube…", 0))
+        with ThreadPoolExecutor(SEARCH_THREADS) as pool:
+            list(pool.map(one, idx))
+        if self.cancel.is_set():
+            raise core.Cancelled()
+        found = sum(1 for i in idx if self.items[i].url)
+        self.events.put(("status", f"Listo: {found} de {total} encontradas. Revisa la lista y toca \"Descargar todo\".",
+                         None))
+
+    def _download_job(self, idx, quality):
+        missing = [i for i in idx if not self.items[i].url and not self.items[i].status.startswith("Sin")]
+        if missing:
+            self._search_job(missing)
+        dest = self.dest()
+        todo = [i for i in idx if self.items[i].url]
+        ok = fail = 0
+        for n, i in enumerate(todo):
+            if self.cancel.is_set():
+                raise core.Cancelled()
+            it = self.items[i]
+
+            def prog(text, pct, it=it, i=i, n=n):
+                it.status = f"{pct:.0f}%" if pct >= 0 else (text[:18] + "…")
+                self.events.put(("row", i))
+                overall = (n * 100 + (pct if pct >= 0 else 0)) / len(todo)
+                self.events.put(("status", f"Descargando {n + 1} de {len(todo)}: {it.title or it.query}", overall))
+
+            try:
+                files = core.download(it.url, quality, prog, self.cancel, browser=core.load_config().get("navegador"),
+                                      dest=dest)
+                it.file = files[0]
+                it.status = "Descargada"
+                ok += 1
+            except core.Cancelled:
+                it.status = "Cancelada"
+                self.events.put(("row", i))
+                raise
+            except Exception as e:
+                it.status = "Falló"
+                it.title = (it.title + "  ✖ " if it.title else "") + str(e).splitlines()[-1][:100]
+                fail += 1
+            self.events.put(("row", i))
+        msg = f"Terminado: {ok} descargadas"
+        if fail:
+            msg += f", {fail} fallaron (doble clic para elegir otro video y vuelve a tocar Descargar todo)"
+        self.events.put(("status", msg + f". Carpeta: Descargas\\{core.APP_NAME}\\{dest.name}", 100 if not fail else None))
+        self.events.put(("bell",))
+
+    def _set_status(self, text, pct):
+        self.status.configure(text=text)
+        self.bar.configure(value=pct or 0)
+
+    def _poll(self):
+        try:
+            while True:
+                ev = self.events.get_nowait()
+                if ev[0] == "row":
+                    self._update(ev[1])
+                elif ev[0] == "status":
+                    self._set_status(ev[1], ev[2])
+                elif ev[0] == "idle":
+                    self.busy = False
+                    for b in (self.search_btn, self.dl_btn):
+                        b.configure(state="normal")
+                    self.cancel_btn.configure(state="disabled")
+                elif ev[0] == "bell":
+                    try:
+                        self.win.bell()
+                    except tk.TclError:
+                        pass
+        except queue.Empty:
+            pass
+        except tk.TclError:
+            return
+        try:
+            self.win.after(150, self._poll)
+        except tk.TclError:
+            pass

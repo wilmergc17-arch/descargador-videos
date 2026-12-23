@@ -13,6 +13,7 @@ from pathlib import Path
 from tkinter import messagebox, ttk
 
 import core
+import musica
 
 VERSION = os.environ.get("DV_VERSION", "dev")
 try:
@@ -43,8 +44,8 @@ class App:
         self.recent: dict[str, float] = {}
 
         root.title(f"{core.APP_NAME}")
-        root.minsize(560, 430)
-        root.geometry("620x480")
+        root.minsize(600, 500)
+        root.geometry("660x560")
         self._icon()
         style = ttk.Style()
         try:
@@ -59,7 +60,7 @@ class App:
 
         ttk.Label(main, text="Descargar Video", style="Title.TLabel").pack(anchor="w")
         ttk.Label(main, text="TikTok, Instagram, Facebook, X, YouTube, Ok.ru y muchas más. "
-                             "Copia el enlace del video y pégalo aquí.", wraplength=580).pack(anchor="w", pady=(2, 10))
+                             "Pega el enlace del video, o escribe el nombre de una canción para buscarla en YouTube.", wraplength=580).pack(anchor="w", pady=(2, 10))
 
         row = ttk.Frame(main)
         row.pack(fill="x")
@@ -80,8 +81,12 @@ class App:
         self.quality.bind("<<ComboboxSelected>>", lambda e: self._save())
         self.quality.pack(side="left", padx=6)
 
-        self.btn = ttk.Button(main, text="⬇  Descargar", style="Big.TButton", command=self.start)
-        self.btn.pack(fill="x", pady=12)
+        btns = ttk.Frame(main)
+        btns.pack(fill="x", pady=12)
+        self.btn = ttk.Button(btns, text="⬇  Descargar", style="Big.TButton", command=self.start)
+        self.btn.pack(side="left", fill="x", expand=True)
+        ttk.Button(btns, text="♪  Descargar MP3", style="Big.TButton",
+                   command=lambda: self.start(quality="audio")).pack(side="left", fill="x", expand=True, padx=(8, 0))
 
         self.auto = tk.BooleanVar(value=self.cfg.get("auto", True))
         ttk.Checkbutton(main, text="Descargar solo al copiar un enlace (como el atajo de iPhone)",
@@ -97,8 +102,14 @@ class App:
         self.history.pack(fill="both", expand=True)
         self.history.bind("<Double-Button-1>", lambda e: self.open_selected())
 
+        extra = ttk.Frame(main)
+        extra.pack(fill="x", pady=(10, 0))
+        ttk.Button(extra, text="🎵  Lista de canciones (Excel)", command=self.open_list).pack(side="left")
+        ttk.Button(extra, text="✳  Conectar con Claude", command=self.claude_dialog).pack(side="left", padx=6)
+        self.list_window = None
+
         bottom = ttk.Frame(main)
-        bottom.pack(fill="x", pady=(10, 0))
+        bottom.pack(fill="x", pady=(8, 0))
         ttk.Button(bottom, text="Abrir carpeta", command=self.open_folder).pack(side="left")
         self.cancel_btn = ttk.Button(bottom, text="Cancelar", command=self.cancel_job, state="disabled")
         self.cancel_btn.pack(side="left", padx=6)
@@ -145,13 +156,13 @@ class App:
         self.url.set(core.extract_url(text) or text.strip())
         self.last_clip = text
 
-    def start(self, text: str | None = None):
+    def start(self, text: str | None = None, quality: str | None = None):
         text = (text or self.url.get()).strip()
-        if not core.extract_url(text):
-            self._set_status("Pega primero el enlace del video (Ctrl+V).", None)
+        if not text:
+            self._set_status("Pega el enlace del video (Ctrl+V) o escribe el nombre de una canción.", None)
             return
-        quality = self.quality_keys[self.quality.current()]
-        key = (core.extract_url(text) or "") + quality
+        quality = quality or self.quality_keys[self.quality.current()]
+        key = (core.extract_url(text) or text.lower()) + quality
         now = time.time()
         if now - self.recent.get(key, 0) < 30:  # mismo enlace pegado y copiado a la vez
             self._set_status("Ese enlace ya se está descargando.", None if self.pending == 0 else -1)
@@ -173,6 +184,61 @@ class App:
         sel = self.history.curselection()
         if sel and sel[0] < len(self.last_files) and self.last_files[sel[0]]:
             _open(self.last_files[sel[0]])
+
+    def open_list(self, items=None, name="Lista"):
+        import lista
+        if self.list_window is not None:
+            try:
+                self.list_window.win.deiconify()
+                self.list_window.win.lift()
+                if items:
+                    self.list_window.add_items(items, name)
+                return
+            except tk.TclError:
+                self.list_window = None
+        self.list_window = lista.ListWindow(self, items, name)
+
+    def claude_dialog(self):
+        import claude_mcp
+        win = tk.Toplevel(self.root)
+        win.title("Conectar con Claude")
+        win.resizable(False, False)
+        f = ttk.Frame(win, padding=16)
+        f.pack(fill="both")
+        ttk.Label(f, text="Usar Descargar Video desde Claude", font=("Segoe UI", 11, "bold")).pack(anchor="w")
+        ttk.Label(f, wraplength=440, justify="left", text=(
+            "Después de conectar, en la app de escritorio de Claude puedes escribir cosas como:\n"
+            "  • \"Descarga en MP3 las 10 canciones más famosas de Juan Gabriel\"\n"
+            "  • \"Lee el Excel C:\\Users\\...\\Fiesta.xlsx y baja todas en MP3\"\n"
+            "  • \"Busca el video oficial de Despacito y bájalo en 1080p\"\n\n"
+            "Claude arma la lista, busca en YouTube y este programa guarda los archivos en tu PC "
+            "(Descargas\\Descargar Video). No necesita clave ni pago extra: usa tu cuenta de Claude.\n\n"
+            "Al tocar \"Conectar\" se agrega el programa a la configuración de Claude. "
+            "Luego cierra Claude por completo (también desde el ícono junto al reloj) y ábrelo de nuevo.")
+                  ).pack(anchor="w", pady=(4, 10))
+        status = ttk.Label(f, text="", wraplength=440, foreground="#137333")
+        exe = claude_mcp.server_exe()
+
+        def connect():
+            if not exe.exists():
+                status.configure(text=f"No encontré {exe.name} junto al programa. Reinstala Descargar Video.",
+                                 foreground="#c5221f")
+                return
+            try:
+                paths = claude_mcp.install_in_claude(exe)
+            except Exception as e:
+                status.configure(text=str(e), foreground="#c5221f")
+                return
+            status.configure(foreground="#137333", text=(
+                "¡Listo! Cierra Claude por completo y ábrelo otra vez. En un chat nuevo verás "
+                "\"descargar-video\" en el menú de herramientas (botón +  o  ⚙).\n\nConfiguración guardada en:\n"
+                + "\n".join(str(p) for p in paths)))
+
+        row = ttk.Frame(f)
+        row.pack(fill="x")
+        ttk.Button(row, text="Conectar", command=connect).pack(side="left")
+        ttk.Button(row, text="Cerrar", command=win.destroy).pack(side="right")
+        status.pack(anchor="w", pady=(10, 0))
 
     def show_report(self):
         win = tk.Toplevel(self.root)
@@ -322,6 +388,11 @@ class App:
             prog = lambda t, p: self.events.put(("progress", t, p))
             try:
                 browser = core.load_config().get("navegador") or None
+                if not core.extract_url(text):  # nombre de canción: se busca en YouTube
+                    prog(f"Buscando \"{text[:50]}\" en YouTube", -1)
+                    url, best = musica.search_to_url(text)
+                    prog(f"Encontrado: {best['title'][:60]}", -1)
+                    text = url
                 files = core.download(text, quality, prog, self.cancel, browser=browser)
                 self.events.put(("done", files))
             except core.Cancelled:
@@ -333,13 +404,7 @@ class App:
 
 
 def _open(path: Path):
-    try:
-        if core.IS_WINDOWS:
-            os.startfile(str(path))  # type: ignore[attr-defined]
-        else:
-            subprocess.Popen(["xdg-open", str(path)])
-    except Exception:
-        pass
+    core.open_path(path)
 
 
 def self_test(out: Path) -> int:
@@ -352,6 +417,15 @@ def self_test(out: Path) -> int:
     lines.append(f"ffmpeg: {ff}")
     ok &= bool(ff)
     lines.append(f"descargas: {core.downloads_dir()}")
+    try:
+        import openpyxl  # lector de Excel incluido
+        lines.append(f"openpyxl: {openpyxl.__version__}")
+    except Exception as e:
+        lines.append(f"openpyxl: FALTA ({e})")
+        ok = False
+    claude = core.app_dir() / ("DescargarVideo-Claude.exe" if core.IS_WINDOWS else "DescargarVideo-Claude")
+    lines.append(f"conexión con Claude: {claude.exists() or not getattr(sys, 'frozen', False)}")
+    ok &= claude.exists() or not getattr(sys, "frozen", False)
     lines.append("OK" if ok else "FALLA")
     out.write_text("\n".join(lines), "utf-8")
     return 0 if ok else 1

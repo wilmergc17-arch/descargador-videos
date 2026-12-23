@@ -26,7 +26,9 @@ jobs:
           python-version: '3.12'
 
       - name: Pruebas
-        run: python -m unittest test_core -v
+        run: |
+          python -m pip install openpyxl
+          python -m unittest test_core test_musica -v
 
       - name: Bajar yt-dlp y ffmpeg
         run: |
@@ -42,8 +44,8 @@ jobs:
       - name: Compilar programa
         run: |
           "VERSION = '$env:VERSION'" | Out-File -Encoding utf8 version.py
-          python -m pip install --upgrade pip pyinstaller
-          pyinstaller --noconfirm --clean --windowed --name DescargarVideo --icon icono.ico app.py
+          python -m pip install --upgrade pip pyinstaller openpyxl
+          pyinstaller --noconfirm --clean DescargarVideo.spec
           Copy-Item bin dist\DescargarVideo\bin -Recurse
           Copy-Item icono.ico dist\DescargarVideo\
 
@@ -52,6 +54,14 @@ jobs:
           $p = Start-Process dist\DescargarVideo\DescargarVideo.exe -ArgumentList '--selftest', "$PWD\selftest.txt" -Wait -PassThru
           Get-Content selftest.txt
           if ($p.ExitCode -ne 0) { throw "La comprobación falló" }
+          # Conexión con Claude: responde el saludo MCP y la lista de herramientas por consola
+          '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"1"}}}' + "`n" + '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' | Out-File -Encoding ascii mcp-in.txt
+          cmd /c "dist\DescargarVideo\DescargarVideo-Claude.exe < mcp-in.txt > mcp-out.txt"
+          Get-Content mcp-out.txt
+          $r = Get-Content mcp-out.txt | ForEach-Object { $_ | ConvertFrom-Json }
+          if ($r.Count -ne 2 -or $r[1].result.tools.Count -lt 5) { throw "La conexión con Claude no respondió bien" }
+          $p = Start-Process dist\DescargarVideo\DescargarVideo-Claude.exe -ArgumentList '--selftest' -Wait -PassThru -NoNewWindow
+          if ($p.ExitCode -ne 0) { throw "La conexión con Claude falló" }
 
       - name: Prueba con internet (informativa)
         continue-on-error: true
@@ -81,6 +91,8 @@ jobs:
           make_latest: false
           body: |
             Programa para Windows 10/11.
+            Novedades: botón "Descargar MP3", buscar canciones escribiendo el nombre, "Lista de canciones (Excel)"
+            que busca cada canción en YouTube y las baja todas, y "Conectar con Claude" para pedirle descargas a Claude de escritorio.
             - **DescargarVideo-Instalador.exe**: lo instalas y queda en el escritorio y el menú Inicio.
             - **DescargarVideo-Portable.zip**: sin instalar; descomprime y abre DescargarVideo.exe.
             Si Windows muestra "Windows protegió su PC", toca "Más información" y luego "Ejecutar de todas formas".

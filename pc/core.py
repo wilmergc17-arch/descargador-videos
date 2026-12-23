@@ -92,6 +92,17 @@ def downloads_dir() -> Path:
     return d
 
 
+def open_path(path: Path) -> None:
+    """Abre un archivo o carpeta con el programa de Windows que corresponda."""
+    try:
+        if IS_WINDOWS:
+            os.startfile(str(path))  # type: ignore[attr-defined]
+        else:
+            subprocess.Popen(["xdg-open", str(path)])
+    except Exception:
+        pass
+
+
 def load_config() -> dict:
     try:
         return json.loads((data_dir() / "config.json").read_text("utf-8"))
