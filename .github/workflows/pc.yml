@@ -89,6 +89,7 @@ jobs:
 
       # Release aparte del APK (no se marca como "latest" para no tapar la descarga del teléfono).
       - uses: softprops/action-gh-release@v2
+        if: github.event_name == 'push'
         with:
           tag_name: pc-v${{ env.VERSION }}
           name: Descargar Video para PC ${{ env.VERSION }}

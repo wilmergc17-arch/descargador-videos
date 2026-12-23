@@ -29,7 +29,11 @@ for link, quality in [(l, "720") for l in LINKS] + [(LINKS[0], "audio")]:
 for q, dur in [("A Flock Of Seagulls - I Ran (So Far Away)", 238), ("Bee Gees - Night Fever", 209)]:
     d = Path(tempfile.mkdtemp())
     try:
-        c = musica.soundcloud_pick(q, musica.soundcloud_search(q), dur)
+        cands = musica.soundcloud_search(q)
+        for x in cands:
+            print("   candidato:", x["title"], "|", x["channel"], "|", x["duration"], "|", x["url"],
+                  "| palabras", round(musica._word_match(q, x), 2))
+        c = musica.soundcloud_pick(q, cands, dur)
         print("SOUNDCLOUD", q, "->", c and (c["title"], c["channel"], c["duration"], c["url"]))
         if c:
             files = core.download(c["url"], "audio", lambda t, p: None, threading.Event(), browser="ninguno", dest=d)
