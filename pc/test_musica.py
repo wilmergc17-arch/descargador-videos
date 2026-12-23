@@ -183,5 +183,19 @@ class Mcp(unittest.TestCase):
         self.assertEqual(ids, [7, 8])
 
 
+class Fixes(unittest.TestCase):
+    def test_busqueda_header_and_quotes(self):
+        items = musica.items_from_rows([["Búsqueda"], ['""Earth - "Let\'s Groove'], ['""Evelyn """"Champagne"""" King"" - "Love Come Down']])
+        self.assertEqual([i.query for i in items], ["Earth - Let's Groove", "Evelyn Champagne King - Love Come Down"])
+
+    def test_soundcloud_pick(self):
+        c = [{"url": "a", "title": "I Ran (preview)", "channel": "A Flock Of Seagulls", "duration": 30},
+             {"url": "b", "title": "I Ran (So Far Away)", "channel": "A Flock Of Seagulls", "duration": 236},
+             {"url": "c", "title": "I Ran extended mix", "channel": "dj", "duration": 600},
+             {"url": "d", "title": "Otra cosa", "channel": "x", "duration": 230}]
+        self.assertEqual(musica.soundcloud_pick("A Flock of Seagulls - I Ran", c, 238)["url"], "b")
+        self.assertIsNone(musica.soundcloud_pick("A Flock of Seagulls - I Ran", c[:1] + c[3:], 238))
+
+
 if __name__ == "__main__":
     unittest.main()

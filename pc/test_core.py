@@ -67,6 +67,9 @@ class Links(unittest.TestCase):
 class Order(unittest.TestCase):
     """yt-dlp falla -> se usa el respaldo; TikTok usa primero su API."""
 
+    def setUp(self):
+        core._dead_until.clear()
+
     def run_download(self, url, fake):
         with TemporaryDirectory() as d, mock.patch.object(core, "resolve", lambda u: u), \
                 mock.patch.object(core, "data_dir", lambda: Path(d)), \
@@ -143,6 +146,14 @@ class Order(unittest.TestCase):
         seen, files = self.yt_run(ytdlp)
         self.assertEqual(seen, ["normal", "alt", "piped", "invidious", "cobalt", "firefox", "edge"])
         self.assertEqual(files, ["s.mp3"])
+
+    def test_dead_pages_are_skipped_for_next_song(self):
+        def ytdlp(out, browser, extra):
+            raise core.YtDlpError(self.BOT)
+
+        with self.assertRaises(IOError):
+            self.yt_run(ytdlp)
+        self.assertEqual(set(core._dead_until), {"Piped", "Invidious", "cobalt"})
 
     def test_alternative_page_saves_the_day(self):
         def piped(*a, **k):

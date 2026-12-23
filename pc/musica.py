@@ -15,7 +15,8 @@ import core
 
 # ---------------------------------------------------------------- leer la lista
 
-SONG_WORDS = ("cancion", "canciones", "tema", "temas", "titulo", "nombre", "song", "songs", "title", "track", "pista")
+SONG_WORDS = ("cancion", "canciones", "tema", "temas", "titulo", "nombre", "song", "songs", "title", "track", "pista",
+              "busqueda", "busquedas", "buscar", "consulta", "query", "search")
 ARTIST_WORDS = ("artista", "artistas", "interprete", "cantante", "grupo", "banda", "autor", "artist", "band", "singer")
 LINK_WORDS = ("enlace", "link", "url", "video", "youtube")
 
@@ -43,7 +44,8 @@ def _cell(v) -> str:
         return ""
     if isinstance(v, float) and v.is_integer():
         v = int(v)
-    return re.sub(r"\s+", " ", str(v)).strip()
+    # Excel exportado desde otras apps deja comillas sobrantes (""Earth - "Let's Groove): no sirven para buscar.
+    return re.sub(r"\s+", " ", str(v).replace('"', " ")).strip()
 
 
 def _header_kind(cell: str) -> Optional[str]:
@@ -214,7 +216,7 @@ def pick_best(query: str, candidates: List[dict]) -> Optional[dict]:
 def youtube_search(query: str, count: int = 5, cancel=None) -> List[dict]:
     """Busca en YouTube con yt-dlp (sin cuenta ni clave). Devuelve [{id, url, title, channel, duration}]."""
     cmd = core.ytdlp_cmd() + ["--flat-playlist", "--dump-single-json", "--no-warnings", "--encoding", "utf-8",
-                              "--extractor-args", "youtube:lang=es", f"ytsearch{count}:{query}"]
+                              "--extractor-args", "youtube:lang=es"] + core.js_args() + [f"ytsearch{count}:{query}"]
     r = core._run(cmd, timeout=90)
     if r.returncode != 0 or not r.stdout.strip():
         err = [l for l in (r.stderr or "").splitlines() if l.startswith("ERROR")]
@@ -261,6 +263,56 @@ def search_to_url(text: str) -> tuple[str, dict]:
     if not best:
         raise IOError(f"No encontré nada en YouTube para \"{text}\".")
     return best["url"], best
+
+
+def _word_match(query: str, c: dict) -> float:
+    qwords = [w for w in _plain(query).split() if len(w) > 1]
+    hay = set(_plain(c.get("title", "")).split()) | set(_plain(c.get("channel", "")).split())
+    return sum(w in hay for w in qwords) / len(qwords) if qwords else 0
+
+
+def soundcloud_search(query: str, count: int = 4) -> List[dict]:
+    """Busca en SoundCloud con yt-dlp (no pide "no soy un robot" como YouTube)."""
+    cmd = core.ytdlp_cmd() + ["--skip-download", "--dump-json", "--no-warnings", "--ignore-errors",
+                              "--encoding", "utf-8", f"scsearch{count}:{query}"]
+    r = core._run(cmd, timeout=120)
+    out = []
+    for line in (r.stdout or "").splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        url = e.get("webpage_url") or e.get("original_url") or e.get("url")
+        if not url:
+            continue
+        out.append({"id": str(e.get("id") or ""), "url": url, "title": e.get("title") or "",
+                    "channel": e.get("uploader") or "", "duration": e.get("duration"), "source": "SoundCloud"})
+    if not out and r.returncode != 0:
+        err = [l for l in (r.stderr or "").splitlines() if l.startswith("ERROR")]
+        raise IOError((err[-1] if err else "SoundCloud no respondió")[:200])
+    return out
+
+
+def soundcloud_pick(query: str, candidates: List[dict], duration: Optional[float] = None) -> Optional[dict]:
+    """La misma canción en SoundCloud: nombre parecido, no un adelanto de 30 s y duración parecida a la de YouTube."""
+    ok = []
+    for c in candidates:
+        d = c.get("duration") or 0
+        if d and d < 60:  # adelantos de canciones de pago
+            continue
+        if duration and d and abs(d - duration) > max(30, 0.2 * duration):
+            continue
+        if _word_match(query, c) < 0.6:
+            continue
+        ok.append(c)
+    return pick_best(query, ok)
+
+
+def soundcloud_find(item: Item) -> Optional[dict]:
+    return soundcloud_pick(item.query, soundcloud_search(item.query), item.duration)
 
 
 def fmt_duration(d: Optional[float]) -> str:

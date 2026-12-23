@@ -340,6 +340,19 @@ def ytdlp_cmd() -> List[str]:
     return [sys.executable, "-m", "yt_dlp"]
 
 
+def deno_path() -> Optional[str]:
+    """YouTube exige resolver un desafío en JavaScript; yt-dlp usa Deno para eso (va incluido en bin/)."""
+    exe = bin_dir() / ("deno.exe" if IS_WINDOWS else "deno")
+    if exe.exists():
+        return str(exe)
+    return shutil.which("deno")
+
+
+def js_args() -> List[str]:
+    d = deno_path()
+    return ["--js-runtimes", f"deno:{d}"] if d else []
+
+
 def ffmpeg_path() -> Optional[str]:
     exe = bin_dir() / ("ffmpeg.exe" if IS_WINDOWS else "ffmpeg")
     if exe.exists():
@@ -432,6 +445,7 @@ def run_ytdlp(url: str, quality: str, out_dir: Path, progress: Progress, cancel:
     cookies = data_dir() / "cookies.txt"
     if not browser and cookies.exists():
         cmd += ["--cookies", str(cookies)]
+    cmd += js_args()
     if extra:
         cmd += extra
     cmd.append(url)
@@ -827,7 +841,22 @@ def invidious_download(url, quality, out_dir: Path, progress, cancel, base: str)
     return _save_streams(j.get("title") or "", vid, picks, merge, out_dir, progress, cancel)
 
 
+# Si una página alternativa falló en todos sus servidores, se salta un rato para no perder tiempo en cada canción.
+_dead_until: dict = {}
+DEAD_MINUTES = 15
+
+
+def _skip_if_dead(name: str):
+    if time.time() < _dead_until.get(name, 0):
+        raise IOError("no aplica")
+
+
+def _mark_dead(name: str):
+    _dead_until[name] = time.time() + DEAD_MINUTES * 60
+
+
 def _try_servers(name, servers, fn, out_dir, progress) -> List[Path]:
+    _skip_if_dead(name)
     errors = []
     for base in servers[:ALT_TRIES]:
         progress(f"Probando {name} ({host_of(base)})", -1)
@@ -838,6 +867,7 @@ def _try_servers(name, servers, fn, out_dir, progress) -> List[Path]:
         except Exception as e:
             errors.append(f"{host_of(base)}: {str(e)[:70]}")
             _clear(out_dir)
+    _mark_dead(name)
     raise IOError(" | ".join(errors) or "sin servidores")
 
 
@@ -1101,7 +1131,18 @@ def download(text: str, quality: str, progress: Progress, cancel: threading.Even
             tmp, progress)))
     if not tiktok_url:
         steps.append(("TikTok por id", tiktok_by_id))
-    steps.append(("cobalt", lambda: cobalt_download(url, quality, tmp, progress, cancel)))
+    def cobalt_step():
+        _skip_if_dead("cobalt")
+        try:
+            cobalt_download(url, quality, tmp, progress, cancel)
+        except Cancelled:
+            raise
+        except Exception:
+            if yt:  # para YouTube cobalt casi nunca sirve: no insistir en cada canción
+                _mark_dead("cobalt")
+            raise
+
+    steps.append(("cobalt", cobalt_step))
     if choice == "auto":
         # Último recurso: la sesión de cada navegador instalado (solo si la red pidió verificación o cuenta).
         last = load_config().get("navegador_auto") if yt else None

@@ -38,6 +38,11 @@ jobs:
           Expand-Archive ffmpeg.zip -DestinationPath ffmpeg-tmp
           Get-ChildItem ffmpeg-tmp -Recurse -Include ffmpeg.exe,ffprobe.exe | Copy-Item -Destination bin
           Remove-Item ffmpeg.zip, ffmpeg-tmp -Recurse -Force
+          # Deno: YouTube exige resolver un desafío en JavaScript y yt-dlp lo usa para eso.
+          Invoke-WebRequest https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip -OutFile deno.zip
+          Expand-Archive deno.zip -DestinationPath bin -Force
+          Remove-Item deno.zip
+          bin\deno.exe --version
           bin\yt-dlp.exe --version
           bin\ffmpeg.exe -version | Select-Object -First 1
 

@@ -131,7 +131,7 @@ class ListWindow:
             self.search_all()
 
     def _row(self, i, it):
-        tag = ("ok" if it.status in ("Encontrada", "Descargada", "Enlace directo", "Elegida a mano") else
+        tag = ("ok" if it.status in ("Encontrada", "Enlace directo", "Elegida a mano") or it.status.startswith("Descargada") else
                "bad" if it.status.startswith(("Sin", "Error", "Falló")) else
                "work" if it.status.endswith("…") or "%" in it.status else "")
         found = it.title + (f"  ·  {it.channel}" if it.channel else "")
@@ -299,7 +299,7 @@ class ListWindow:
     def download_all(self):
         sel = self._selected()
         idx = sel if len(sel) > 1 else list(range(len(self.items)))
-        todo = [i for i in idx if self.items[i].status != "Descargada"]
+        todo = [i for i in idx if not self.items[i].status.startswith("Descargada")]
         if not todo:
             self._set_status("No hay nada pendiente por descargar.", None)
             return
@@ -379,8 +379,11 @@ class ListWindow:
         if missing:
             self._search_job(missing)
         dest = self.dest()
-        todo = [i for i in idx if self.items[i].url]
-        ok = fail = 0
+        todo = [i for i in idx if self.items[i].url or quality == "audio"]
+        audio = quality == "audio"
+        ok = fail = from_sc = 0
+        self.blocked_streak = 0
+        self.sc_first = False  # YouTube bloqueó seguido: en MP3 se va directo a SoundCloud
         for n, i in enumerate(todo):
             if self.cancel.is_set():
                 raise core.Cancelled()
@@ -391,16 +394,16 @@ class ListWindow:
                 self.events.put(("row", i))
                 overall = (n * 100 + (pct if pct >= 0 else 0)) / len(todo)
                 extra = "" if pct >= 0 else f"  ·  {text}"
-                self.events.put(("status", f"Descargando {n + 1} de {len(todo)}: {it.title or it.query}{extra}", overall))
+                mode = "  [YouTube bloqueado: usando SoundCloud]" if self.sc_first else ""
+                self.events.put(("status", f"Descargando {n + 1} de {len(todo)}: {it.title or it.query}{extra}{mode}",
+                                 overall))
 
-            if n > 0:
-                # Una pausa corta entre canciones: bajar cientos seguidas hace que YouTube pida "no soy un robot".
-                self._wait(random.uniform(3, 7), None)
             try:
-                files = self._download_with_retries(it, i, quality, prog, dest)
+                files, source = self._download_one(it, i, quality, prog, dest, n)
                 it.file = files[0]
-                it.status = "Descargada"
+                it.status = "Descargada" + (f" ({source})" if source != "YouTube" else "")
                 ok += 1
+                from_sc += source == "SoundCloud"
             except core.Cancelled:
                 it.status = "Cancelada"
                 self.events.put(("row", i))
@@ -411,28 +414,72 @@ class ListWindow:
                 fail += 1
             self.events.put(("row", i))
         msg = f"Terminado: {ok} descargadas"
+        if from_sc:
+            msg += f" ({from_sc} desde SoundCloud porque YouTube estaba bloqueando)"
         if fail:
-            msg += f", {fail} fallaron (doble clic para elegir otro video y vuelve a tocar Descargar todo)"
+            msg += f", {fail} fallaron (vuelve a tocar Descargar todo más tarde para reintentar solo esas)"
         self.events.put(("status", msg + f". Carpeta: Descargas\\{core.APP_NAME}\\{dest.name}", 100 if not fail else None))
         self.events.put(("bell",))
 
-    # Si YouTube pide verificación, se espera y se vuelve a intentar la misma canción (cada vez más tiempo).
-    BOT_WAITS = (90, 240, 600)
+    # Solo para video (SoundCloud no tiene video): si YouTube bloquea, esperar y reintentar.
+    BOT_WAITS = (90, 240)
+    BLOCKS_BEFORE_SC = 2  # bloqueos seguidos de YouTube antes de pasar a SoundCloud primero
 
-    def _download_with_retries(self, it, i, quality, prog, dest):
-        for attempt in range(len(self.BOT_WAITS) + 1):
+    def _download_one(self, it, i, quality, prog, dest, n):
+        """Devuelve (archivos, fuente). En MP3, si YouTube falla o bloquea, busca la misma canción en SoundCloud."""
+        audio = quality == "audio"
+        yt_error = None
+        if it.url and not (audio and self.sc_first):
+            if n > 0:
+                # Pausa corta entre canciones: bajar cientos seguidas hace que YouTube pida "no soy un robot".
+                self._wait(random.uniform(2, 4), None)
+            try:
+                files = self._download_with_retries(it, i, quality, prog, dest, retry=not audio)
+                self.blocked_streak = 0
+                return files, "YouTube" if core.is_youtube(it.url) else "enlace"
+            except core.Cancelled:
+                raise
+            except Exception as e:
+                yt_error = e
+                if core.is_bot_block(str(e)):
+                    self.blocked_streak += 1
+                    if audio and self.blocked_streak >= self.BLOCKS_BEFORE_SC:
+                        self.sc_first = True
+                if not audio:
+                    raise
+        prog("Buscando en SoundCloud", -1)
+        try:
+            c = musica.soundcloud_find(it)
+        except core.Cancelled:
+            raise
+        except Exception as e:
+            c = None
+            sc_error = str(e)
+        else:
+            sc_error = "no está en SoundCloud (o solo hay un adelanto)"
+        if c:
+            files = core.download(c["url"], quality, prog, self.cancel, browser="ninguno", dest=dest)
+            it.title = f"{c['title']}  ·  {c['channel']}  ·  SoundCloud"
+            it.channel = ""
+            return files, "SoundCloud"
+        if yt_error is not None:
+            raise IOError(f"{str(yt_error).splitlines()[-1][:80]} | SoundCloud: {sc_error}")
+        raise IOError(f"YouTube bloqueado; SoundCloud: {sc_error}")
+
+    def _download_with_retries(self, it, i, quality, prog, dest, retry=True):
+        waits = self.BOT_WAITS if retry else ()
+        for attempt in range(len(waits) + 1):
             try:
                 return core.download(it.url, quality, prog, self.cancel,
                                      browser=core.browser_choice(), dest=dest)
             except core.Cancelled:
                 raise
             except Exception as e:
-                if not core.is_bot_block(str(e)) or attempt == len(self.BOT_WAITS):
+                if not core.is_bot_block(str(e)) or attempt == len(waits):
                     raise
-                wait = self.BOT_WAITS[attempt]
                 it.status = "Esperando…"
                 self.events.put(("row", i))
-                self._wait(wait, "YouTube pidió una pausa (\"no soy un robot\"). Reintento en {s} s…")
+                self._wait(waits[attempt], "YouTube pidió una pausa (\"no soy un robot\"). Reintento en {s} s…")
 
     def _wait(self, seconds, message):
         """Espera sin bloquear la ventana; se puede cancelar. message lleva {s} para la cuenta regresiva."""

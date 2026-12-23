@@ -407,6 +407,9 @@ def self_test(out: Path) -> int:
     ff = core.ffmpeg_path()
     lines.append(f"ffmpeg: {ff}")
     ok &= bool(ff)
+    deno = core.deno_path()
+    lines.append(f"deno: {deno}")
+    ok &= bool(deno)
     lines.append(f"descargas: {core.downloads_dir()}")
     try:
         import openpyxl  # lector de Excel incluido
