@@ -10,7 +10,6 @@ import android.text.InputType
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
-import android.widget.FrameLayout
 import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -252,7 +251,7 @@ class ListPane(private val activity: AppCompatActivity, private val root: View) 
         else buildString {
             append(if (n == 1) "1 canción" else "$n canciones")
             append(" · $found encontradas · $done descargadas")
-            if (failed > 0) append(" · $failed fallaron")
+            if (failed > 0) append(if (failed == 1) " · 1 falló" else " · $failed fallaron")
         }
 
         if (active.isNotEmpty() && batchTotal < active.size) batchTotal = active.size
@@ -364,25 +363,20 @@ class ListPane(private val activity: AppCompatActivity, private val root: View) 
     }
 
     private fun ask(titleText: String, hint: String, prefill: String, multiline: Boolean, onOk: (String) -> Unit) {
-        val input = TextInputEditText(activity).apply {
+        val box = LayoutInflater.from(activity).inflate(R.layout.dialog_input, null)
+        box.findViewById<TextInputLayout>(R.id.inputLayout).hint = hint
+        val input = box.findViewById<TextInputEditText>(R.id.input).apply {
             setText(prefill)
             if (multiline) {
                 inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
                 minLines = 5
                 maxLines = 10
+                gravity = android.view.Gravity.TOP or android.view.Gravity.START
             } else {
-                inputType = InputType.TYPE_CLASS_TEXT
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
                 setSingleLine()
             }
-        }
-        val layout = TextInputLayout(activity).apply {
-            this.hint = hint
-            addView(input)
-        }
-        val pad = (20 * activity.resources.displayMetrics.density).toInt()
-        val box = FrameLayout(activity).apply {
-            setPadding(pad, pad / 2, pad, 0)
-            addView(layout)
+            setSelection(text?.length ?: 0)
         }
         MaterialAlertDialogBuilder(activity)
             .setTitle(titleText)

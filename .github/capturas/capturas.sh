@@ -40,10 +40,11 @@ for mode in no yes; do
   shot "1-descargar-$mode" 8
   tap "Lista"; shot "2-lista-$mode"
   tap "Clásicos de los 80"; shot "3-renombrar-$mode" 2
-  adb shell input keyevent KEYCODE_BACK; adb shell input keyevent KEYCODE_BACK; sleep 1
-  tap "a-ha - Take On Me"; shot "4-cancion-$mode" 3
-  adb shell input keyevent KEYCODE_BACK; sleep 1
+  tap "Cancelar"; sleep 1
+  tap "Canción que no existe xyz"; shot "4-cancion-$mode" 3
+  tap "Cerrar"; sleep 1
   tap "Ajustes"; shot "5-ajustes-$mode"
+  adb shell input swipe 540 1800 540 600 300; shot "5b-ajustes-abajo-$mode" 2
 done
 
 # Búsqueda real de una canción por nombre (motor yt-dlp dentro del teléfono).
