@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<menu xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:id="@+id/tab_download" android:icon="@drawable/ic_download" android:title="Descargar" />
+    <item android:id="@+id/tab_list" android:icon="@drawable/ic_queue_music" android:title="Lista" />
+    <item android:id="@+id/tab_settings" android:icon="@drawable/ic_tune" android:title="Ajustes" />
+</menu>

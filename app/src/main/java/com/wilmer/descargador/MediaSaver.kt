@@ -19,7 +19,8 @@ object MediaSaver {
 
     data class Saved(val uri: Uri?, val mime: String)
 
-    fun save(context: Context, file: File): Saved {
+    /** [subfolder]: carpeta dentro de «Descargar Video» (el nombre de la lista de canciones). */
+    fun save(context: Context, file: File, subfolder: String? = null): Saved {
         val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension.lowercase())
             ?: "video/mp4"
         val kind = when {
@@ -28,9 +29,9 @@ object MediaSaver {
             else -> Kind.VIDEO
         }
         val uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            saveMediaStore(context, file, mime, kind)
+            saveMediaStore(context, file, mime, kind, folder(subfolder))
         } else {
-            saveLegacy(context, file, mime, kind)
+            saveLegacy(context, file, mime, kind, folder(subfolder))
         }
         return Saved(uri, mime)
     }
@@ -41,7 +42,10 @@ object MediaSaver {
         AUDIO(Environment.DIRECTORY_MUSIC),
     }
 
-    private fun saveMediaStore(context: Context, file: File, mime: String, kind: Kind): Uri {
+    private fun folder(sub: String?): String =
+        if (sub.isNullOrBlank()) FOLDER else "$FOLDER/${Http.safeName(sub, "Lista").trim('.', ' ')}"
+
+    private fun saveMediaStore(context: Context, file: File, mime: String, kind: Kind, folder: String): Uri {
         val volume = MediaStore.VOLUME_EXTERNAL_PRIMARY
         val collection = when (kind) {
             Kind.VIDEO -> MediaStore.Video.Media.getContentUri(volume)
@@ -52,7 +56,7 @@ object MediaSaver {
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, file.name)
             put(MediaStore.MediaColumns.MIME_TYPE, mime)
-            put(MediaStore.MediaColumns.RELATIVE_PATH, "${kind.dir}/$FOLDER")
+            put(MediaStore.MediaColumns.RELATIVE_PATH, "${kind.dir}/$folder")
             put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
         val uri = resolver.insert(collection, values)
@@ -70,8 +74,8 @@ object MediaSaver {
     }
 
     @Suppress("DEPRECATION")
-    private fun saveLegacy(context: Context, file: File, mime: String, kind: Kind): Uri? {
-        val dir = File(Environment.getExternalStoragePublicDirectory(kind.dir), FOLDER).apply { mkdirs() }
+    private fun saveLegacy(context: Context, file: File, mime: String, kind: Kind, folder: String): Uri? {
+        val dir = File(Environment.getExternalStoragePublicDirectory(kind.dir), folder).apply { mkdirs() }
         var dest = File(dir, file.name)
         var n = 1
         while (dest.exists()) dest = File(dir, "${file.nameWithoutExtension} ($n).${file.extension}").also { n++ }

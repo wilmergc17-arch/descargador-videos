@@ -1,134 +1,45 @@
 <?xml version="1.0" encoding="utf-8"?>
-<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
-    android:layout_height="match_parent">
+    android:layout_height="match_parent"
+    android:background="@color/bg"
+    android:fitsSystemWindows="true"
+    android:orientation="vertical">
 
-    <LinearLayout
+    <FrameLayout
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1">
+
+        <include
+            android:id="@+id/paneDownload"
+            layout="@layout/pane_download" />
+
+        <include
+            android:id="@+id/paneList"
+            layout="@layout/pane_list"
+            android:visibility="gone" />
+
+        <include
+            android:id="@+id/paneSettings"
+            layout="@layout/pane_settings"
+            android:visibility="gone" />
+    </FrameLayout>
+
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="1dp"
+        android:background="@color/border" />
+
+    <com.google.android.material.bottomnavigation.BottomNavigationView
+        android:id="@+id/nav"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:orientation="vertical"
-        android:padding="20dp">
-
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="Comparte un video desde cualquier app o navegador y elige «Descargar video». También puedes pegar el enlace aquí."
-            android:textSize="15sp" />
-
-        <EditText
-            android:id="@+id/url"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            android:hint="Pega el enlace del video"
-            android:inputType="textUri" />
-
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:orientation="horizontal">
-
-            <Button
-                android:id="@+id/paste"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:text="Pegar" />
-
-            <Button
-                android:id="@+id/download"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:text="Descargar" />
-        </LinearLayout>
-
-        <CheckBox
-            android:id="@+id/audioOnly"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:text="Solo audio (MP3)" />
-
-        <Button
-            android:id="@+id/browser"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:text="Buscar video en cualquier página" />
-
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="Funciona con más de 1.800 sitios (Ok.ru, VK, Dailymotion, Vimeo, Twitch, Reddit, Pinterest…). Si una página no se reconoce, ábrela con el botón de arriba, dale play al video y descárgalo."
-            android:textSize="13sp" />
-
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="24dp"
-            android:text="Iniciar sesión (opcional)"
-            android:textStyle="bold" />
-
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="Solo hace falta si un video es privado o la red pide cuenta. La sesión queda guardada en este teléfono."
-            android:textSize="13sp" />
-
-        <Button
-            android:id="@+id/loginTiktok"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="TikTok (videos para mayores de 18)" />
-
-        <Button
-            android:id="@+id/loginOkru"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="Ok.ru (videos privados o restringidos)" />
-
-        <Button
-            android:id="@+id/loginInstagram"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="Instagram" />
-
-        <Button
-            android:id="@+id/loginFacebook"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="Facebook" />
-
-        <Button
-            android:id="@+id/loginX"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="X (Twitter)" />
-
-        <Button
-            android:id="@+id/logout"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="Cerrar todas las sesiones" />
-
-        <Button
-            android:id="@+id/report"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="24dp"
-            android:text="Ver informe del último error" />
-
-        <Button
-            android:id="@+id/update"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="24dp"
-            android:text="Actualizar motor de descarga" />
-
-        <TextView
-            android:id="@+id/version"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:textSize="12sp" />
-    </LinearLayout>
-</ScrollView>
+        android:background="@color/card"
+        app:itemActiveIndicatorStyle="@style/NavIndicator"
+        app:itemIconTint="@color/nav_item"
+        app:itemTextColor="@color/nav_item"
+        app:labelVisibilityMode="labeled"
+        app:menu="@menu/nav" />
+</LinearLayout>

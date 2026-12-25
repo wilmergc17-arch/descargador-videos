@@ -1,15 +1,146 @@
+<?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.Descargador" parent="Theme.AppCompat.DayNight.DarkActionBar">
-        <item name="colorPrimary">#E53935</item>
-        <item name="colorPrimaryDark">#B71C1C</item>
-        <item name="colorAccent">#E53935</item>
+    <style name="Theme.Descargador" parent="Theme.Material3.DayNight">
+        <item name="colorPrimary">@color/accent</item>
+        <item name="colorOnPrimary">#FFFFFF</item>
+        <item name="colorPrimaryContainer">@color/accent_soft</item>
+        <item name="colorOnPrimaryContainer">@color/on_accent_soft</item>
+        <item name="colorSecondary">@color/accent</item>
+        <item name="colorOnSecondary">#FFFFFF</item>
+        <item name="colorSecondaryContainer">@color/accent_soft</item>
+        <item name="colorOnSecondaryContainer">@color/on_accent_soft</item>
+        <item name="colorTertiary">@color/accent</item>
+        <item name="colorError">@color/error</item>
+        <item name="android:colorBackground">@color/bg</item>
+        <item name="colorSurface">@color/bg</item>
+        <item name="colorOnSurface">@color/text</item>
+        <item name="colorOnBackground">@color/text</item>
+        <item name="colorOnSurfaceVariant">@color/text_secondary</item>
+        <item name="colorSurfaceVariant">@color/field</item>
+        <item name="colorSurfaceContainerLowest">@color/card</item>
+        <item name="colorSurfaceContainerLow">@color/card</item>
+        <item name="colorSurfaceContainer">@color/card</item>
+        <item name="colorSurfaceContainerHigh">@color/card</item>
+        <item name="colorSurfaceContainerHighest">@color/field</item>
+        <item name="colorOutline">@color/border_strong</item>
+        <item name="colorOutlineVariant">@color/border</item>
+        <item name="android:statusBarColor">@color/bg</item>
+        <item name="android:navigationBarColor">@color/card</item>
+        <item name="android:windowLightStatusBar">@bool/light_bars</item>
+        <item name="android:windowLightNavigationBar">@bool/light_bars</item>
+        <item name="actionBarStyle">@style/ActionBar.Descargador</item>
+        <item name="materialButtonStyle">@style/Btn.Filled</item>
+        <item name="materialButtonOutlinedStyle">@style/Btn.Outlined</item>
+        <item name="textInputStyle">@style/Field</item>
+        <item name="materialCardViewStyle">@style/Card</item>
+        <item name="shapeAppearanceCornerMedium">@style/Shape12</item>
+        <item name="shapeAppearanceCornerLarge">@style/Shape16</item>
+        <item name="shapeAppearanceCornerExtraLarge">@style/Shape16</item>
     </style>
 
-    <style name="Theme.Descargador.Invisible" parent="Theme.AppCompat.DayNight.NoActionBar">
+    <style name="Theme.Descargador.Main">
+        <item name="windowActionBar">false</item>
+        <item name="windowNoTitle">true</item>
+    </style>
+
+    <style name="Theme.Descargador.Invisible" parent="Theme.Material3.DayNight.NoActionBar">
         <item name="android:windowIsTranslucent">true</item>
         <item name="android:windowBackground">@android:color/transparent</item>
         <item name="android:windowNoTitle">true</item>
         <item name="android:backgroundDimEnabled">false</item>
         <item name="android:windowAnimationStyle">@null</item>
+    </style>
+
+    <style name="ActionBar.Descargador" parent="Widget.Material3.ActionBar.Solid">
+        <item name="background">@color/bg</item>
+        <item name="elevation">0dp</item>
+    </style>
+
+    <style name="Shape12" parent="">
+        <item name="cornerFamily">rounded</item>
+        <item name="cornerSize">12dp</item>
+    </style>
+
+    <style name="Shape16" parent="">
+        <item name="cornerFamily">rounded</item>
+        <item name="cornerSize">16dp</item>
+    </style>
+
+    <style name="Btn.Filled" parent="Widget.Material3.Button">
+        <item name="shapeAppearance">@style/Shape12</item>
+        <item name="android:minHeight">52dp</item>
+        <item name="android:textSize">15sp</item>
+        <item name="android:textStyle">bold</item>
+    </style>
+
+    <style name="Btn.Tonal" parent="Widget.Material3.Button.TonalButton">
+        <item name="shapeAppearance">@style/Shape12</item>
+        <item name="android:minHeight">52dp</item>
+        <item name="android:textSize">15sp</item>
+    </style>
+
+    <style name="Btn.Outlined" parent="Widget.Material3.Button.OutlinedButton">
+        <item name="shapeAppearance">@style/Shape12</item>
+        <item name="android:minHeight">48dp</item>
+        <item name="strokeColor">@color/border_strong</item>
+        <item name="android:textColor">@color/text</item>
+        <item name="iconTint">@color/accent</item>
+    </style>
+
+    <style name="Btn.Row" parent="Btn.Outlined">
+        <item name="android:gravity">start|center_vertical</item>
+        <item name="android:minHeight">52dp</item>
+        <item name="android:paddingStart">16dp</item>
+        <item name="iconPadding">14dp</item>
+    </style>
+
+    <style name="Btn.Text" parent="Widget.Material3.Button.TextButton">
+        <item name="shapeAppearance">@style/Shape12</item>
+    </style>
+
+    <style name="Btn.Toggle" parent="Widget.Material3.Button.OutlinedButton">
+        <item name="android:minHeight">48dp</item>
+        <item name="strokeColor">@color/border_strong</item>
+        <item name="backgroundTint">@color/toggle_bg</item>
+        <item name="android:textColor">@color/toggle_text</item>
+        <item name="iconTint">@color/toggle_text</item>
+    </style>
+
+    <style name="Field" parent="Widget.Material3.TextInputLayout.OutlinedBox">
+        <item name="boxCornerRadiusTopStart">12dp</item>
+        <item name="boxCornerRadiusTopEnd">12dp</item>
+        <item name="boxCornerRadiusBottomStart">12dp</item>
+        <item name="boxCornerRadiusBottomEnd">12dp</item>
+        <item name="boxBackgroundColor">@color/field</item>
+        <item name="boxStrokeColor">@color/accent</item>
+    </style>
+
+    <style name="Card" parent="Widget.Material3.CardView.Outlined">
+        <item name="cardBackgroundColor">@color/card</item>
+        <item name="strokeColor">@color/border</item>
+        <item name="cardCornerRadius">16dp</item>
+        <item name="contentPadding">16dp</item>
+    </style>
+
+    <style name="Text.Title" parent="TextAppearance.Material3.HeadlineMedium">
+        <item name="android:textStyle">bold</item>
+        <item name="android:textColor">@color/text</item>
+    </style>
+
+    <style name="Text.Section" parent="TextAppearance.Material3.TitleMedium">
+        <item name="android:textStyle">bold</item>
+        <item name="android:textColor">@color/text</item>
+    </style>
+
+    <style name="Text.Body" parent="TextAppearance.Material3.BodyMedium">
+        <item name="android:textColor">@color/text_secondary</item>
+    </style>
+
+    <style name="Text.Small" parent="TextAppearance.Material3.BodySmall">
+        <item name="android:textColor">@color/text_secondary</item>
+    </style>
+
+    <style name="NavIndicator" parent="Widget.Material3.BottomNavigationView.ActiveIndicator">
+        <item name="android:color">@color/accent_soft</item>
     </style>
 </resources>

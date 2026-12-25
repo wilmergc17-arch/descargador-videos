@@ -1,98 +1,94 @@
 package com.wilmer.descargador
 
 import android.Manifest
-import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.widget.Button
-import android.widget.CheckBox
-import android.widget.EditText
-import android.widget.TextView
-import android.widget.Toast
+import android.view.View
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
-import com.yausername.youtubedl_android.YoutubeDL
+import androidx.core.content.IntentCompat
+import com.google.android.material.bottomnavigation.BottomNavigationView
 import kotlin.concurrent.thread
 
+/** Pantalla principal con tres pestañas: Descargar, Lista (canciones desde Excel) y Ajustes. */
 class MainActivity : AppCompatActivity() {
-    private lateinit var versionText: TextView
+    private lateinit var nav: BottomNavigationView
+    private lateinit var panes: Map<Int, View>
+    private lateinit var listPane: ListPane
+    private lateinit var settingsPane: SettingsPane
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
+        SongList.init(this)
         askPermissions()
 
-        val urlField = findViewById<EditText>(R.id.url)
-        val audioOnly = findViewById<CheckBox>(R.id.audioOnly)
-        versionText = findViewById(R.id.version)
+        nav = findViewById(R.id.nav)
+        panes = mapOf(
+            R.id.tab_download to findViewById(R.id.paneDownload),
+            R.id.tab_list to findViewById(R.id.paneList),
+            R.id.tab_settings to findViewById(R.id.paneSettings),
+        )
+        DownloadPane(this, panes.getValue(R.id.tab_download)) { nav.selectedItemId = R.id.tab_list }
+        listPane = ListPane(this, panes.getValue(R.id.tab_list))
+        settingsPane = SettingsPane(this, panes.getValue(R.id.tab_settings))
 
-        findViewById<Button>(R.id.paste).setOnClickListener {
-            val clip = getSystemService(ClipboardManager::class.java).primaryClip
-            val text = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString()
-            urlField.setText(Links.extract(text) ?: text.orEmpty())
+        nav.setOnItemSelectedListener { item ->
+            panes.forEach { (id, view) -> view.visibility = if (id == item.itemId) View.VISIBLE else View.GONE }
+            true
         }
-        findViewById<Button>(R.id.download).setOnClickListener {
-            val url = Links.extract(urlField.text.toString())
-            if (url == null) {
-                Toast.makeText(this, "Pega un enlace válido", Toast.LENGTH_SHORT).show()
-            } else {
-                DownloadService.start(this, url, audioOnly.isChecked)
-                Toast.makeText(this, "Descargando… mira la notificación", Toast.LENGTH_SHORT).show()
-                urlField.text.clear()
-            }
-        }
-
-        findViewById<Button>(R.id.browser).setOnClickListener {
-            val text = urlField.text.toString().trim()
-            startActivity(BrowserActivity.intent(this, Links.extract(text) ?: text.ifBlank { "https://www.google.com" }))
-        }
-
-        findViewById<Button>(R.id.loginTiktok).setOnClickListener { LoginActivity.open(this, Cookies.SITES["tiktok"]!!) }
-        findViewById<Button>(R.id.loginOkru).setOnClickListener { LoginActivity.open(this, Cookies.SITES["okru"]!!) }
-        findViewById<Button>(R.id.loginInstagram).setOnClickListener { LoginActivity.open(this, Cookies.SITES["instagram"]!!) }
-        findViewById<Button>(R.id.loginFacebook).setOnClickListener { LoginActivity.open(this, Cookies.SITES["facebook"]!!) }
-        findViewById<Button>(R.id.loginX).setOnClickListener { LoginActivity.open(this, Cookies.SITES["x"]!!) }
-        findViewById<Button>(R.id.logout).setOnClickListener {
-            Cookies.clear(this)
-            Toast.makeText(this, "Sesiones cerradas", Toast.LENGTH_SHORT).show()
-        }
-
-        findViewById<Button>(R.id.report).setOnClickListener { startActivity(ReportActivity.intent(this, null)) }
-
-        findViewById<Button>(R.id.update).setOnClickListener { button ->
-            button.isEnabled = false
-            versionText.text = "Actualizando…"
-            thread {
-                val result = try {
-                    when (Engine.update(this)) {
-                        YoutubeDL.UpdateStatus.ALREADY_UP_TO_DATE -> "Ya tienes la última versión"
-                        else -> "Actualizado"
-                    }
-                } catch (e: Exception) {
-                    "No se pudo actualizar: ${e.message?.take(120)}"
-                }
-                runOnUiThread {
-                    button.isEnabled = true
-                    showVersion(result)
-                }
-            }
-        }
+        nav.selectedItemId = savedInstanceState?.getInt(KEY_TAB) ?: R.id.tab_download
+        if (savedInstanceState == null) handleIntent(intent)
 
         thread {
             try {
                 Engine.ensureReady(this)
-                runOnUiThread { showVersion(null) }
+                runOnUiThread { settingsPane.showVersion(null) }
             } catch (e: Exception) {
-                runOnUiThread { versionText.text = "Error al preparar el motor: ${e.message?.take(120)}" }
+                runOnUiThread { settingsPane.showError("Error al preparar el motor: ${e.message?.take(120)}") }
             }
         }
     }
 
-    private fun showVersion(prefix: String?) {
-        val v = "App ${BuildConfig.VERSION_NAME} · yt-dlp ${Engine.version(this)}"
-        versionText.text = if (prefix != null) "$prefix\n$v" else v
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleIntent(intent)
+    }
+
+    /** Abre la pestaña Lista desde la notificación, o importa un Excel compartido desde otra app. */
+    private fun handleIntent(intent: Intent?) {
+        intent ?: return
+        if (intent.getStringExtra(EXTRA_TAB) == "lista") nav.selectedItemId = R.id.tab_list
+        val uri: Uri? = when (intent.action) {
+            Intent.ACTION_SEND -> IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+            Intent.ACTION_VIEW -> intent.data
+            else -> null
+        }
+        if (uri != null) {
+            nav.selectedItemId = R.id.tab_list
+            listPane.importUri(uri)
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putInt(KEY_TAB, nav.selectedItemId)
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (nav.selectedItemId != R.id.tab_download) nav.selectedItemId = R.id.tab_download
+        else @Suppress("DEPRECATION") super.onBackPressed()
+    }
+
+    override fun onDestroy() {
+        listPane.dispose()
+        super.onDestroy()
     }
 
     private fun askPermissions() {
@@ -101,5 +97,15 @@ class MainActivity : AppCompatActivity() {
             if (Build.VERSION.SDK_INT <= 28) add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
         }.filter { ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED }
         if (needed.isNotEmpty()) ActivityCompat.requestPermissions(this, needed.toTypedArray(), 1)
+    }
+
+    companion object {
+        private const val KEY_TAB = "pestana"
+        private const val EXTRA_TAB = "pestana"
+
+        fun listIntent(context: Context): Intent =
+            Intent(context, MainActivity::class.java)
+                .putExtra(EXTRA_TAB, "lista")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
     }
 }

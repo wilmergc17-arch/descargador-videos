@@ -14,7 +14,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import android.widget.Button
+import com.google.android.material.button.MaterialButton
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.Toast
@@ -28,7 +28,7 @@ import androidx.appcompat.app.AppCompatActivity
 class BrowserActivity : AppCompatActivity() {
     private lateinit var web: WebView
     private lateinit var address: EditText
-    private lateinit var found: Button
+    private lateinit var found: MaterialButton
     private val media = LinkedHashSet<String>()
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -39,6 +39,8 @@ class BrowserActivity : AppCompatActivity() {
         address = EditText(this).apply {
             hint = "Dirección de la página"
             setSingleLine()
+            val p = (14 * resources.displayMetrics.density).toInt()
+            setPadding(p, p, p, p)
             imeOptions = EditorInfo.IME_ACTION_GO
             setOnEditorActionListener { _, actionId, event ->
                 if (actionId == EditorInfo.IME_ACTION_GO || event?.keyCode == KeyEvent.KEYCODE_ENTER) {
@@ -47,7 +49,8 @@ class BrowserActivity : AppCompatActivity() {
                 } else false
             }
         }
-        found = Button(this).apply {
+        found = MaterialButton(this).apply {
+            setIconResource(R.drawable.ic_download)
             text = "Reproduce el video para detectarlo"
             setOnClickListener { showFound() }
         }
@@ -64,7 +67,8 @@ class BrowserActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             addView(address, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
             addView(web, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
-            addView(found, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            val m = (12 * resources.displayMetrics.density).toInt()
+            addView(found, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { setMargins(m, m / 2, m, m / 2) })
         })
 
         load(intent.getStringExtra(EXTRA_URL) ?: "https://www.google.com")

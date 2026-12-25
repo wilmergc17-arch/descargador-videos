@@ -39,6 +39,14 @@ class DownloadService : Service() {
     @Volatile
     private var cancelled = false
 
+    // Lista de canciones: "Detener" sube la generación y las canciones en cola de antes se saltan.
+    private val listGen = AtomicInteger(0)
+    private val listOk = AtomicInteger(0)
+    private val listFailed = AtomicInteger(0)
+
+    @Volatile
+    private var currentSong = -1L
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -46,6 +54,16 @@ class DownloadService : Service() {
             cancelled = true
             currentId?.let { YoutubeDL.getInstance().destroyProcessById(it) }
             worker?.interrupt()
+            return START_NOT_STICKY
+        }
+        if (intent?.action == ACTION_CANCEL_LIST) {
+            listGen.incrementAndGet()
+            if (currentSong >= 0) {
+                cancelled = true
+                currentId?.let { YoutubeDL.getInstance().destroyProcessById(it) }
+                worker?.interrupt()
+            }
+            if (pending.get() == 0) stopSelfResult(startId)
             return START_NOT_STICKY
         }
         // Debe llamarse enseguida tras startForegroundService, aunque el intent venga vacío.
@@ -60,16 +78,34 @@ class DownloadService : Service() {
         }
         val audioOnly = intent.getBooleanExtra(EXTRA_AUDIO, false)
         val referer = intent.getStringExtra(EXTRA_REFERER)
+        val songId = intent.getLongExtra(EXTRA_SONG, -1)
+        val folder = intent.getStringExtra(EXTRA_FOLDER)
+        val gen = listGen.get()
         pending.incrementAndGet()
         executor.execute {
             worker = Thread.currentThread()
             cancelled = false
             try {
-                download(url, audioOnly, referer)
+                if (songId < 0) {
+                    download(url, audioOnly, referer, -1, null)
+                } else if (gen != listGen.get()) {
+                    SongList.update(songId) { it.state = SongState.FOUND; it.progress = -1 }
+                } else {
+                    currentSong = songId
+                    download(url, audioOnly, null, songId, folder)
+                    currentSong = -1
+                    // Una pausa corta entre canciones para que YouTube no lo tome por un robot.
+                    if (pending.get() > 1 && gen == listGen.get()) Thread.sleep(1500L + (Math.random() * 2000).toLong())
+                }
+            } catch (_: InterruptedException) {
             } finally {
+                currentSong = -1
                 worker = null
                 Thread.interrupted()
-                if (pending.decrementAndGet() == 0) stopSelfResult(startId)
+                if (pending.decrementAndGet() == 0) {
+                    notifyListSummary()
+                    stopSelfResult(startId)
+                }
             }
         }
         return START_NOT_STICKY
@@ -80,8 +116,11 @@ class DownloadService : Service() {
         super.onDestroy()
     }
 
-    private fun download(sharedUrl: String, audioOnly: Boolean, referer: String?) {
-        if (referer == null) showProgress("Abriendo enlace…", -1)
+    private fun download(sharedUrl: String, audioOnly: Boolean, referer: String?, songId: Long, folder: String?) {
+        val song = songId >= 0
+        val label = if (song) SongList.get(songId)?.let { it.title.ifBlank { it.query } } else null
+        if (song) SongList.update(songId) { it.state = SongState.DOWNLOADING; it.progress = -1; it.detail = "" }
+        if (referer == null) showProgress("Abriendo enlace…", -1, label)
         val url = if (referer == null) Links.resolve(sharedUrl) else sharedUrl
         val jobId = UUID.randomUUID().toString()
         val dir = File(cacheDir, "descargas/$jobId").apply { mkdirs() }
@@ -90,11 +129,13 @@ class DownloadService : Service() {
             val now = System.currentTimeMillis()
             if (now - lastUpdate > 700) {
                 lastUpdate = now
-                showProgress("Descargando…", percent.coerceIn(0, 100))
+                showProgress("Descargando…", percent.coerceIn(0, 100), label)
+                if (song) SongList.update(songId) { it.progress = percent.coerceIn(0, 100) }
             }
         }
 
         var tikTokFromYtDlp: String? = null
+        var ytDlpError: String? = null
         val methods = buildList<Pair<String, () -> Unit>> {
             if (referer == null && (TikTokApi.handles(url) || TikTokApi.handles(sharedUrl))) add("TikTok" to { TikTokApi.download(if (TikTokApi.handles(url)) url else sharedUrl, dir, onProgress); Unit })
             if (referer == null && !audioOnly && XApi.handles(url)) add("X" to { XApi.download(url, dir, onProgress); Unit })
@@ -112,8 +153,15 @@ class DownloadService : Service() {
                     runYtDlp(url, audioOnly, referer, dir, jobId, onProgress)
                 } catch (e: Exception) {
                     tikTokFromYtDlp = TikTokApi.urlFromYtDlpError(e.message)
+                    ytDlpError = e.message
                     throw e
                 }
+                Unit
+            })
+            // YouTube a veces pide "confirma que no eres un robot": se prueba con otros clientes de YouTube.
+            if (isYouTube(url)) add("yt-dlp (otro cliente)" to {
+                if (!isBotBlock(ytDlpError)) throw java.io.IOException("no aplica")
+                runYtDlp(url, audioOnly, referer, dir, jobId, onProgress, ALT_CLIENTS)
                 Unit
             })
             // Si yt-dlp reconoció un TikTok que no se detectó por el enlace, se prueba la API sin cuenta con su id.
@@ -145,7 +193,7 @@ class DownloadService : Service() {
                 if (cancelled) throw InterruptedException()
                 try {
                     log.append("▶ $name\n")
-                    showProgress(if (errors.isEmpty()) "Descargando…" else "Probando otro método…", -1)
+                    showProgress(if (errors.isEmpty()) "Descargando…" else "Probando otro método…", -1, label)
                     method()
                     if (downloadedFiles(dir).isNotEmpty()) {
                         log.append("✓ $name\n")
@@ -170,21 +218,26 @@ class DownloadService : Service() {
                 val main = errors.firstOrNull { it.first == "yt-dlp" }?.second ?: errors.firstOrNull()?.second
                 val message = main?.let { friendlyError(it) } ?: "No se encontró ningún archivo"
                 ReportActivity.file(this).writeText(log.toString())
-                notifyFailure(url, referer, message)
+                if (song) songFailed(songId, message) else notifyFailure(url, referer, message)
                 return
             }
-            showProgress("Guardando en la galería…", -1)
-            val saved = files.map { MediaSaver.save(this, it) }
+            showProgress("Guardando en la galería…", -1, label)
+            val saved = files.map { MediaSaver.save(this, it, folder) }
             val title = files.first().nameWithoutExtension.substringBeforeLast(" [")
-            notifyDone(title, saved.first(), files.size)
+            if (song) {
+                listOk.incrementAndGet()
+                SongList.update(songId) { it.state = SongState.DONE; it.progress = -1; it.detail = "" }
+            } else {
+                notifyDone(title, saved.first(), files.size)
+            }
         } catch (_: YoutubeDL.CanceledException) {
-            notifyResult("Descarga cancelada", url, null)
+            if (song) songCancelled(songId) else notifyResult("Descarga cancelada", url, null)
         } catch (_: InterruptedException) {
-            notifyResult("Descarga cancelada", url, null)
+            if (song) songCancelled(songId) else notifyResult("Descarga cancelada", url, null)
         } catch (e: Exception) {
             log.append("✗ error general: ${e.javaClass.simpleName}: ${e.message?.take(1500)}\n")
             ReportActivity.file(this).writeText(log.toString())
-            notifyFailure(url, referer, friendlyError(e))
+            if (song) songFailed(songId, friendlyError(e)) else notifyFailure(url, referer, friendlyError(e))
         } finally {
             currentId = null
             dir.deleteRecursively()
@@ -196,8 +249,43 @@ class DownloadService : Service() {
         ?.sortedBy { it.name }
         .orEmpty()
 
+    private fun songFailed(id: Long, message: String) {
+        listFailed.incrementAndGet()
+        SongList.update(id) { it.state = SongState.FAILED; it.progress = -1; it.detail = message }
+    }
+
+    private fun songCancelled(id: Long) {
+        SongList.update(id) { it.state = SongState.FOUND; it.progress = -1 }
+    }
+
+    /** Al terminar una lista, una sola notificación con el resumen (en vez de una por canción). */
+    private fun notifyListSummary() {
+        val ok = listOk.getAndSet(0)
+        val failed = listFailed.getAndSet(0)
+        if (ok + failed == 0) return
+        val open = PendingIntent.getActivity(
+            this, 7, MainActivity.listIntent(this),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val text = buildString {
+            append(if (ok == 1) "1 canción guardada" else "$ok canciones guardadas")
+            if (failed > 0) append(" · $failed no se pudieron bajar")
+            append(" en Música › Descargar Video")
+        }
+        notifyResult("Lista terminada", text, open)
+    }
+
+    private fun isYouTube(url: String): Boolean {
+        val host = Uri.parse(url).host?.lowercase()?.removePrefix("www.")?.removePrefix("m.") ?: return false
+        return host == "youtube.com" || host == "youtu.be" || host == "music.youtube.com" || host.endsWith(".youtube.com")
+    }
+
+    private fun isBotBlock(msg: String?): Boolean =
+        msg != null && listOf("not a bot", "confirm you", "sign in to confirm", "429").any { msg.contains(it, true) }
+
     private fun runYtDlp(
-        url: String, audioOnly: Boolean, referer: String?, dir: File, jobId: String, onProgress: (Int) -> Unit
+        url: String, audioOnly: Boolean, referer: String?, dir: File, jobId: String, onProgress: (Int) -> Unit,
+        extractorArgs: String? = null,
     ) {
         Engine.ensureReady(this)
         Engine.updateIfStale(this)
@@ -219,6 +307,7 @@ class DownloadService : Service() {
                 addOption("--add-header", "Origin:" + Uri.parse(referer).let { "${it.scheme}://${it.host}" })
             }
             Cookies.fileIfAny(this@DownloadService)?.let { addOption("--cookies", it.absolutePath) }
+            if (extractorArgs != null) addOption("--extractor-args", extractorArgs)
         }
 
         currentId = jobId
@@ -244,11 +333,12 @@ class DownloadService : Service() {
         return if (hint != null) "$hint\n\nDetalle: $detail" else detail
     }
 
-    private fun progressNotification(text: String, percent: Int) =
+    private fun progressNotification(text: String, percent: Int, label: String? = null) =
         NotificationCompat.Builder(this, App.CHANNEL_PROGRESS)
             .setSmallIcon(R.drawable.ic_stat_download)
             .setContentTitle(
-                pending.get().let { if (it > 1) "Descargar Video (${it - 1} en cola)" else "Descargar Video" }
+                (label ?: "Descargar Video").take(60) +
+                    pending.get().let { if (it > 1) " (${it - 1} en cola)" else "" }
             )
             .setContentText(if (percent >= 0) "$text $percent%" else text)
             .setProgress(100, percent.coerceAtLeast(0), percent < 0)
@@ -264,9 +354,9 @@ class DownloadService : Service() {
             .build()
 
     @SuppressLint("MissingPermission")
-    private fun showProgress(text: String, percent: Int) {
+    private fun showProgress(text: String, percent: Int, label: String? = null) {
         val nm = NotificationManagerCompat.from(this)
-        if (nm.areNotificationsEnabled()) nm.notify(NOTIF_PROGRESS, progressNotification(text, percent))
+        if (nm.areNotificationsEnabled()) nm.notify(NOTIF_PROGRESS, progressNotification(text, percent, label))
     }
 
     private fun notifyDone(title: String, saved: MediaSaver.Saved, count: Int) {
@@ -315,7 +405,11 @@ class DownloadService : Service() {
         private const val EXTRA_URL = "url"
         private const val EXTRA_AUDIO = "audio"
         private const val EXTRA_REFERER = "referer"
+        private const val EXTRA_SONG = "cancion"
+        private const val EXTRA_FOLDER = "carpeta"
         private const val ACTION_CANCEL = "cancelar"
+        private const val ACTION_CANCEL_LIST = "cancelar_lista"
+        private const val ALT_CLIENTS = "youtube:player_client=tv,web_safari,mweb"
 
         // H.264 + AAC primero para que cualquier galería lo reproduzca; si no existe, lo mejor disponible.
         private const val VIDEO_FORMAT =
@@ -330,6 +424,25 @@ class DownloadService : Service() {
                     .putExtra(EXTRA_AUDIO, audioOnly)
                     .putExtra(EXTRA_REFERER, referer)
             )
+        }
+
+        /** Canción de la lista: se guarda en Música (o Películas) › Descargar Video › [folder]. */
+        fun startSong(context: Context, songId: Long, url: String, audioOnly: Boolean, folder: String) {
+            ContextCompat.startForegroundService(
+                context,
+                Intent(context, DownloadService::class.java)
+                    .putExtra(EXTRA_URL, url)
+                    .putExtra(EXTRA_AUDIO, audioOnly)
+                    .putExtra(EXTRA_SONG, songId)
+                    .putExtra(EXTRA_FOLDER, folder)
+            )
+        }
+
+        /** Detiene la lista: la canción en curso se cancela y las que esperaban en cola se saltan. */
+        fun cancelList(context: Context) {
+            runCatching {
+                context.startService(Intent(context, DownloadService::class.java).setAction(ACTION_CANCEL_LIST))
+            }
         }
     }
 }
