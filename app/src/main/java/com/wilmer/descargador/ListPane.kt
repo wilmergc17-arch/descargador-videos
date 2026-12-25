@@ -443,12 +443,12 @@ class ListPane(private val activity: AppCompatActivity, private val root: View) 
             val ctx = itemView.context
             val (label, fg, bg) = when (s.state) {
                 SongState.PENDING -> Triple("Pendiente", R.color.text_secondary, R.color.field)
-                SongState.SEARCHING -> Triple("Buscando…", R.color.on_accent_soft, R.color.accent_soft)
+                SongState.SEARCHING -> Triple("Buscando…", R.color.text, R.color.field)
                 SongState.FOUND -> Triple("Encontrada", R.color.success, R.color.success_soft)
                 SongState.NOT_FOUND -> Triple("Sin resultados", R.color.error, R.color.error_soft)
-                SongState.QUEUED -> Triple("En cola", R.color.on_accent_soft, R.color.accent_soft)
+                SongState.QUEUED -> Triple("En cola", R.color.text, R.color.field)
                 SongState.DOWNLOADING -> Triple(
-                    if (s.progress >= 0) "${s.progress}%" else "Bajando…", R.color.on_accent_soft, R.color.accent_soft
+                    if (s.progress >= 0) "${s.progress}%" else "Bajando…", R.color.text, R.color.field
                 )
                 SongState.DONE -> Triple("✓ Descargada", R.color.success, R.color.success_soft)
                 SongState.FAILED -> Triple("Falló", R.color.error, R.color.error_soft)

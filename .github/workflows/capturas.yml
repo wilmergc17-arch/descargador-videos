@@ -2,6 +2,9 @@ name: Capturas de pantalla (Android)
 
 on:
   workflow_dispatch:
+  push:
+    branches: ['claude/**']
+    paths: ['app/**', '.github/capturas/**', '.github/workflows/capturas.yml']
 
 permissions:
   contents: write
