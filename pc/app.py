@@ -1,4 +1,7 @@
-"""Ventana de "Descargar Video" para PC: pega (o copia) un enlace y se guarda en Descargas."""
+"""Ventana de "Descargar Video" para PC: pega (o copia) un enlace y se guarda en Descargas.
+
+Tres secciones, igual que la app de Android: Descargar, Lista y Ajustes.
+"""
 
 from __future__ import annotations
 
@@ -12,10 +15,12 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import messagebox, ttk
 
-from navegador_ui import BROWSER_HELP, browser_combo
+import customtkinter as ctk
 
 import core
 import musica
+import tema
+from navegador_ui import BROWSER_HELP, browser_choice
 
 VERSION = os.environ.get("DV_VERSION", "dev")
 try:
@@ -23,8 +28,11 @@ try:
 except Exception:
     pass
 
+SECTIONS = ("Descargar", "Lista", "Ajustes")
+
+
 class App:
-    def __init__(self, root: tk.Tk, initial: str | None):
+    def __init__(self, root: ctk.CTk, initial: str | None):
         self.root = root
         self.cfg = core.load_config()
         self.events: "queue.Queue[tuple]" = queue.Queue()
@@ -32,87 +40,42 @@ class App:
         self.cancel = threading.Event()
         self.pending = 0
         self.last_clip = ""
-        self.last_files: list[Path | None] = []
+        self.last_files: dict[str, Path] = {}
         self.recent: dict[str, float] = {}
-
-        root.title(f"{core.APP_NAME}")
-        root.minsize(600, 500)
-        root.geometry("660x560")
-        self._icon()
-        style = ttk.Style()
-        try:
-            style.theme_use("vista" if core.IS_WINDOWS else "clam")
-        except tk.TclError:
-            pass
-        style.configure("Big.TButton", font=("Segoe UI", 12, "bold"), padding=10)
-        style.configure("Title.TLabel", font=("Segoe UI", 15, "bold"))
-
-        main = ttk.Frame(root, padding=16)
-        main.pack(fill="both", expand=True)
-
-        ttk.Label(main, text="Descargar Video", style="Title.TLabel").pack(anchor="w")
-        ttk.Label(main, text="TikTok, Instagram, Facebook, X, YouTube, Ok.ru y muchas más. "
-                             "Pega el enlace del video, o escribe el nombre de una canción para buscarla en YouTube.", wraplength=580).pack(anchor="w", pady=(2, 10))
-
-        row = ttk.Frame(main)
-        row.pack(fill="x")
-        self.url = tk.StringVar()
-        self.entry = ttk.Entry(row, textvariable=self.url, font=("Segoe UI", 11))
-        self.entry.pack(side="left", fill="x", expand=True, ipady=4)
-        self.entry.bind("<Return>", lambda e: self.start())
-        ttk.Button(row, text="Pegar", command=self.paste).pack(side="left", padx=(6, 0))
-
-        row2 = ttk.Frame(main)
-        row2.pack(fill="x", pady=(10, 0))
-        ttk.Label(row2, text="Calidad:").pack(side="left")
-        self.quality_keys = list(core.QUALITIES)
-        self.quality = ttk.Combobox(row2, state="readonly", width=28,
-                                    values=[core.QUALITIES[k] for k in self.quality_keys])
-        q = self.cfg.get("calidad", "compatible")
-        self.quality.current(self.quality_keys.index(q) if q in self.quality_keys else 0)
-        self.quality.bind("<<ComboboxSelected>>", lambda e: self._save())
-        self.quality.pack(side="left", padx=6)
-
-        row3 = ttk.Frame(main)
-        row3.pack(fill="x", pady=(6, 0))
-        ttk.Label(row3, text="Navegador:").pack(side="left")
-        self.browser = browser_combo(row3)
-        self.browser.pack(side="left", padx=6)
-
-        btns = ttk.Frame(main)
-        btns.pack(fill="x", pady=12)
-        self.btn = ttk.Button(btns, text="⬇  Descargar", style="Big.TButton", command=self.start)
-        self.btn.pack(side="left", fill="x", expand=True)
-        ttk.Button(btns, text="♪  Descargar MP3", style="Big.TButton",
-                   command=lambda: self.start(quality="audio")).pack(side="left", fill="x", expand=True, padx=(8, 0))
-
-        self.auto = tk.BooleanVar(value=self.cfg.get("auto", True))
-        ttk.Checkbutton(main, text="Descargar solo al copiar un enlace (como el atajo de iPhone)",
-                        variable=self.auto, command=self._save).pack(anchor="w")
-
-        self.status = ttk.Label(main, text="Listo.", wraplength=580)
-        self.status.pack(anchor="w", pady=(12, 4))
-        self.bar = ttk.Progressbar(main, mode="determinate", maximum=100)
-        self.bar.pack(fill="x")
-
-        ttk.Label(main, text="Últimas descargas:").pack(anchor="w", pady=(12, 2))
-        self.history = tk.Listbox(main, height=5, activestyle="none", font=("Segoe UI", 9))
-        self.history.pack(fill="both", expand=True)
-        self.history.bind("<Double-Button-1>", lambda e: self.open_selected())
-
-        extra = ttk.Frame(main)
-        extra.pack(fill="x", pady=(10, 0))
-        ttk.Button(extra, text="🎵  Lista de canciones (Excel)", command=self.open_list).pack(side="left")
-        ttk.Button(extra, text="✳  Conectar con Claude", command=self.claude_dialog).pack(side="left", padx=6)
         self.list_window = None
 
-        bottom = ttk.Frame(main)
-        bottom.pack(fill="x", pady=(8, 0))
-        ttk.Button(bottom, text="Abrir carpeta", command=self.open_folder).pack(side="left")
-        self.cancel_btn = ttk.Button(bottom, text="Cancelar", command=self.cancel_job, state="disabled")
-        self.cancel_btn.pack(side="left", padx=6)
-        ttk.Button(bottom, text="Opciones", command=self.options).pack(side="right")
-        ttk.Button(bottom, text="Ver informe", command=self.show_report).pack(side="right", padx=6)
+        root.title(core.APP_NAME)
+        root.geometry("1000x700")
+        root.minsize(820, 600)
+        tema.window_bg(root)
+        self._icon()
+        tema.style_tree(root)
+
+        # ---- encabezado: marca + secciones
+        head = ctk.CTkFrame(root, fg_color="transparent")
+        head.pack(fill="x", padx=24, pady=(18, 10))
+        logo = ctk.CTkLabel(head, text="⬇", width=40, height=40, corner_radius=12, fg_color=tema.ACCENT,
+                            text_color="#FFFFFF", font=tema.font(20, "bold"))
+        logo.pack(side="left")
+        names = ctk.CTkFrame(head, fg_color="transparent")
+        names.pack(side="left", padx=12)
+        tema.label(names, "Descargar Video", size=18, bold=True).pack(anchor="w")
+        tema.label(names, "TikTok · Instagram · Facebook · X · YouTube · Ok.ru y más", size=12,
+                   secondary=True).pack(anchor="w")
+        self.tabs = ctk.CTkSegmentedButton(
+            head, values=list(SECTIONS), command=self.show, height=36, font=tema.font(13, "bold"),
+            corner_radius=10, fg_color=tema.FIELD, selected_color=tema.CARD, selected_hover_color=tema.CARD,
+            unselected_color=tema.FIELD, unselected_hover_color=tema.FIELD_HOVER, text_color=tema.TEXT)
+        self.tabs.pack(side="right")
+
+        self.body = ctk.CTkFrame(root, fg_color="transparent")
+        self.body.pack(fill="both", expand=True, padx=24, pady=(0, 20))
+        self.pages = {
+            "Descargar": self._build_download(self.body),
+            "Lista": ctk.CTkFrame(self.body, fg_color="transparent"),
+            "Ajustes": self._build_settings(self.body),
+        }
+        self.show("Descargar")
 
         threading.Thread(target=self._worker, daemon=True).start()
         threading.Thread(target=self._update_engine, daemon=True).start()
@@ -123,18 +86,190 @@ class App:
         except tk.TclError:
             self.last_clip = ""
         if initial:
-            self.url.set(initial)
+            self._set_entry(initial)
             self.start()
         elif core.is_social_link(self.last_clip):
-            self.url.set(core.extract_url(self.last_clip))
+            self._set_entry(core.extract_url(self.last_clip))
         root.after(1000, self._watch_clipboard)
-        self.entry.focus_set()
+        root.after(300, self.entry.focus_set)
+
+    # ------------------------------------------------------------ secciones
+
+    def show(self, name: str):
+        if name == "Lista" and self.list_window is None:
+            import lista
+            self.list_window = lista.ListWindow(self, self.pages["Lista"])
+        for n, page in self.pages.items():
+            if n == name:
+                page.pack(fill="both", expand=True)
+            else:
+                page.pack_forget()
+        self.tabs.set(name)
+        if name == "Ajustes":
+            self._refresh_settings()
+
+    def _build_download(self, parent) -> ctk.CTkFrame:
+        page = ctk.CTkFrame(parent, fg_color="transparent")
+
+        # Tarjeta principal: enlace, formato y botones
+        c = tema.card(page)
+        c.pack(fill="x")
+        inner = ctk.CTkFrame(c, fg_color="transparent")
+        inner.pack(fill="x", padx=20, pady=20)
+        tema.label(inner, "Enlace del video o nombre de la canción", size=13, bold=True).pack(anchor="w")
+        row = ctk.CTkFrame(inner, fg_color="transparent")
+        row.pack(fill="x", pady=(8, 14))
+        self.entry = tema.entry(row, "Pega aquí el enlace (Ctrl+V) o escribe, por ejemplo: Juan Gabriel - Querida")
+        self.entry.pack(side="left", fill="x", expand=True)
+        self.entry.bind("<Return>", lambda e: self.start())
+        tema.secondary(row, "Pegar", self.paste, height=46, width=90).pack(side="left", padx=(10, 0))
+
+        opts = ctk.CTkFrame(inner, fg_color="transparent")
+        opts.pack(fill="x")
+        col1 = ctk.CTkFrame(opts, fg_color="transparent")
+        col1.pack(side="left")
+        tema.label(col1, "Calidad", size=12, secondary=True).pack(anchor="w")
+        self.quality_keys = list(core.QUALITIES)
+        q = self.cfg.get("calidad", "compatible")
+        self.quality = tema.Choice(col1, self.quality_keys, core.QUALITIES.get, q if q in core.QUALITIES else "compatible",
+                                   lambda k: self._save(), width=240)
+        self.quality.pack(anchor="w", pady=(2, 0))
+        col2 = ctk.CTkFrame(opts, fg_color="transparent")
+        col2.pack(side="left", padx=16)
+        tema.label(col2, "Navegador", size=12, secondary=True).pack(anchor="w")
+        self.browser = browser_choice(col2, width=300)
+        self.browser.pack(anchor="w", pady=(2, 0))
+
+        btns = ctk.CTkFrame(inner, fg_color="transparent")
+        btns.pack(fill="x", pady=(18, 10))
+        btns.grid_columnconfigure((0, 1), weight=1, uniform="b")
+        self.btn = tema.primary(btns, "⬇   Descargar", self.start)
+        self.btn.grid(row=0, column=0, sticky="ew", padx=(0, 6))
+        self.mp3_btn = ctk.CTkButton(btns, text="♪   Descargar MP3", command=lambda: self.start(quality="audio"),
+                                     height=46, corner_radius=tema.RADIUS, fg_color=tema.ACCENT_SOFT,
+                                     hover_color=tema.FIELD_HOVER, text_color=tema.ACCENT, font=tema.font(15, "bold"))
+        self.mp3_btn.grid(row=0, column=1, sticky="ew", padx=(6, 0))
+
+        self.auto = tk.BooleanVar(value=self.cfg.get("auto", True))
+        tema.switch(inner, "Descargar solo al copiar un enlace (como el atajo de iPhone)", self.auto,
+                    self._save).pack(anchor="w")
+
+        # Tarjeta de estado
+        st = tema.card(page)
+        st.pack(fill="x", pady=(14, 0))
+        sti = ctk.CTkFrame(st, fg_color="transparent")
+        sti.pack(fill="x", padx=20, pady=16)
+        top = ctk.CTkFrame(sti, fg_color="transparent")
+        top.pack(fill="x")
+        self.status = tema.label(top, "Listo.", size=13, wraplength=760)
+        self.status.pack(side="left", fill="x", expand=True)
+        self.cancel_btn = tema.ghost(top, "Cancelar", self.cancel_job, state="disabled")
+        self.cancel_btn.pack(side="right")
+        self.bar = tema.progress(sti)
+        self.bar.pack(fill="x", pady=(10, 0))
+
+        # Últimas descargas
+        hist = tema.card(page)
+        hist.pack(fill="both", expand=True, pady=(14, 0))
+        hh = ctk.CTkFrame(hist, fg_color="transparent")
+        hh.pack(fill="x", padx=20, pady=(14, 6))
+        tema.label(hh, "Últimas descargas", size=14, bold=True).pack(side="left")
+        tema.ghost(hh, "Ver informe", self.show_report).pack(side="right")
+        tema.ghost(hh, "📂  Abrir carpeta", self.open_folder).pack(side="right", padx=4)
+        tf = ctk.CTkFrame(hist, fg_color="transparent")
+        tf.pack(fill="both", expand=True, padx=14, pady=(0, 14))
+        self.history = ttk.Treeview(tf, columns=("name", "state"), show="headings", style="DV.Treeview", height=5)
+        self.history.heading("name", text="Archivo", anchor="w")
+        self.history.heading("state", text="Estado", anchor="w")
+        self.history.column("name", stretch=True, width=560, anchor="w")
+        self.history.column("state", stretch=False, width=140, anchor="w")
+        sb = tema.scrollbar(tf, self.history.yview)
+        self.history.configure(yscrollcommand=sb.set)
+        self.history.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+        tema.tree_tags(self.history)
+        self.history.bind("<Double-Button-1>", lambda e: self.open_selected())
+        self.history_empty = tema.label(tf, "Aquí aparecerán tus descargas. Doble clic para abrirlas.", size=12,
+                                        secondary=True)
+        self.history_empty.place(relx=0.5, rely=0.55, anchor="center")
+        return page
+
+    def _build_settings(self, parent) -> ctk.CTkScrollableFrame:
+        page = ctk.CTkScrollableFrame(parent, fg_color="transparent", scrollbar_button_color=tema.FIELD_HOVER,
+                                      scrollbar_button_hover_color=("#C9C9CE", "#48484C"))
+
+        def section(title, text=None):
+            c = tema.card(page)
+            c.pack(fill="x", pady=(0, 14))
+            i = ctk.CTkFrame(c, fg_color="transparent")
+            i.pack(fill="x", padx=20, pady=16)
+            tema.label(i, title, size=15, bold=True).pack(anchor="w")
+            if text:
+                tema.label(i, text, size=12, secondary=True, wraplength=820).pack(anchor="w", pady=(4, 10))
+            return i
+
+        s = section("Videos privados o que piden cuenta", BROWSER_HELP)
+        browser_choice(s, width=340).pack(anchor="w")
+
+        s = section("Motor de descarga", "yt-dlp se actualiza solo una vez al día. Si una red dejó de funcionar, "
+                                         "actualízalo ahora.")
+        row = ctk.CTkFrame(s, fg_color="transparent")
+        row.pack(fill="x")
+        self.engine_label = tema.label(row, "yt-dlp: consultando…", size=13)
+        self.engine_label.pack(side="left")
+        tema.secondary(row, "Actualizar ahora", self._update_now, width=150).pack(side="right")
+
+        s = section("Usar Descargar Video desde Claude", (
+            "Después de conectar, en la app de escritorio de Claude puedes pedir cosas como: \"Descarga en MP3 las 10 "
+            "canciones más famosas de Juan Gabriel\" o \"Lee el Excel C:\\Users\\...\\Fiesta.xlsx y baja todas en MP3\". "
+            "No necesita clave ni pago extra. Al conectar, cierra Claude por completo (también desde el ícono junto "
+            "al reloj) y ábrelo de nuevo."))
+        tema.secondary(s, "✳  Conectar con Claude", self.connect_claude, width=200).pack(anchor="w")
+        self.claude_status = tema.label(s, "", size=12, wraplength=820)
+        self.claude_status.pack(anchor="w", pady=(8, 0))
+
+        s = section("Acerca de")
+        self.about = tema.label(s, "", size=12, secondary=True)
+        self.about.pack(anchor="w")
+        row = ctk.CTkFrame(s, fg_color="transparent")
+        row.pack(fill="x", pady=(10, 0))
+        tema.secondary(row, "📂  Abrir carpeta de descargas", self.open_folder, width=230).pack(side="left")
+        tema.secondary(row, "Ver informe de la última descarga", self.show_report, width=250).pack(side="left", padx=8)
+        return page
+
+    def _refresh_settings(self):
+        self.about.configure(text=f"Versión {VERSION}\nLas descargas se guardan en {core.downloads_dir()}")
+        threading.Thread(target=lambda: self.events.put(("label", self.engine_label,
+                                                         "yt-dlp " + core.ytdlp_version())), daemon=True).start()
+
+    def _update_now(self):
+        self.engine_label.configure(text="Actualizando…")
+        threading.Thread(target=lambda: self.events.put(
+            ("label", self.engine_label,
+             (core.update_ytdlp(force=True) or "Actualizado") + f" (yt-dlp {core.ytdlp_version()})")),
+            daemon=True).start()
+
+    def connect_claude(self):
+        import claude_mcp
+        exe = claude_mcp.server_exe()
+        if not exe.exists():
+            self.claude_status.configure(text_color=tema.BAD,
+                                         text=f"No encontré {exe.name} junto al programa. Reinstala Descargar Video.")
+            return
+        try:
+            paths = claude_mcp.install_in_claude(exe)
+        except Exception as e:
+            self.claude_status.configure(text_color=tema.BAD, text=str(e))
+            return
+        self.claude_status.configure(text_color=tema.OK, text=(
+            "¡Listo! Cierra Claude por completo y ábrelo otra vez. En un chat nuevo verás \"descargar-video\" en el "
+            "menú de herramientas.\nConfiguración guardada en: " + ", ".join(str(p) for p in paths)))
 
     # ------------------------------------------------------------ interfaz
 
     def _icon(self):
         ico = core.app_dir() / "icono.ico"
-        if ico.exists():
+        if ico.exists() and core.IS_WINDOWS:
             try:
                 self.root.iconbitmap(default=str(ico))
             except tk.TclError:
@@ -142,34 +277,39 @@ class App:
 
     def _save(self):
         self.cfg = core.load_config()
-        self.cfg["calidad"] = self.quality_keys[self.quality.current()]
+        self.cfg["calidad"] = self.quality.key()
         self.cfg["auto"] = bool(self.auto.get())
         core.save_config(self.cfg)
+
+    def _set_entry(self, text: str):
+        self.entry.delete(0, "end")
+        if text:
+            self.entry.insert(0, text)
 
     def paste(self):
         try:
             text = self.root.clipboard_get()
         except tk.TclError:
             return
-        self.url.set(core.extract_url(text) or text.strip())
+        self._set_entry(core.extract_url(text) or text.strip())
         self.last_clip = text
 
     def start(self, text: str | None = None, quality: str | None = None):
-        text = (text or self.url.get()).strip()
+        text = (text or self.entry.get()).strip()
         if not text:
             self._set_status("Pega el enlace del video (Ctrl+V) o escribe el nombre de una canción.", None)
             return
-        quality = quality or self.quality_keys[self.quality.current()]
+        quality = quality or self.quality.key()
         key = (core.extract_url(text) or text.lower()) + quality
         now = time.time()
         if now - self.recent.get(key, 0) < 30:  # mismo enlace pegado y copiado a la vez
             self._set_status("Ese enlace ya se está descargando.", None if self.pending == 0 else -1)
-            self.url.set("")
+            self._set_entry("")
             return
         self.recent[key] = now
         self.pending += 1
         self.jobs.put((text, quality))
-        self.url.set("")
+        self._set_entry("")
         self._set_status("En cola…" if self.pending > 1 else "Empezando…", -1)
 
     def cancel_job(self):
@@ -179,131 +319,61 @@ class App:
         _open(core.downloads_dir())
 
     def open_selected(self):
-        sel = self.history.curselection()
-        if sel and sel[0] < len(self.last_files) and self.last_files[sel[0]]:
-            _open(self.last_files[sel[0]])
+        for iid in self.history.selection():
+            if iid in self.last_files:
+                _open(self.last_files[iid])
 
     def open_list(self, items=None, name="Lista"):
-        import lista
-        if self.list_window is not None:
-            try:
-                self.list_window.win.deiconify()
-                self.list_window.win.lift()
-                if items:
-                    self.list_window.add_items(items, name)
-                return
-            except tk.TclError:
-                self.list_window = None
-        self.list_window = lista.ListWindow(self, items, name)
-
-    def claude_dialog(self):
-        import claude_mcp
-        win = tk.Toplevel(self.root)
-        win.title("Conectar con Claude")
-        win.resizable(False, False)
-        f = ttk.Frame(win, padding=16)
-        f.pack(fill="both")
-        ttk.Label(f, text="Usar Descargar Video desde Claude", font=("Segoe UI", 11, "bold")).pack(anchor="w")
-        ttk.Label(f, wraplength=440, justify="left", text=(
-            "Después de conectar, en la app de escritorio de Claude puedes escribir cosas como:\n"
-            "  • \"Descarga en MP3 las 10 canciones más famosas de Juan Gabriel\"\n"
-            "  • \"Lee el Excel C:\\Users\\...\\Fiesta.xlsx y baja todas en MP3\"\n"
-            "  • \"Busca el video oficial de Despacito y bájalo en 1080p\"\n\n"
-            "Claude arma la lista, busca en YouTube y este programa guarda los archivos en tu PC "
-            "(Descargas\\Descargar Video). No necesita clave ni pago extra: usa tu cuenta de Claude.\n\n"
-            "Al tocar \"Conectar\" se agrega el programa a la configuración de Claude. "
-            "Luego cierra Claude por completo (también desde el ícono junto al reloj) y ábrelo de nuevo.")
-                  ).pack(anchor="w", pady=(4, 10))
-        status = ttk.Label(f, text="", wraplength=440, foreground="#137333")
-        exe = claude_mcp.server_exe()
-
-        def connect():
-            if not exe.exists():
-                status.configure(text=f"No encontré {exe.name} junto al programa. Reinstala Descargar Video.",
-                                 foreground="#c5221f")
-                return
-            try:
-                paths = claude_mcp.install_in_claude(exe)
-            except Exception as e:
-                status.configure(text=str(e), foreground="#c5221f")
-                return
-            status.configure(foreground="#137333", text=(
-                "¡Listo! Cierra Claude por completo y ábrelo otra vez. En un chat nuevo verás "
-                "\"descargar-video\" en el menú de herramientas (botón +  o  ⚙).\n\nConfiguración guardada en:\n"
-                + "\n".join(str(p) for p in paths)))
-
-        row = ttk.Frame(f)
-        row.pack(fill="x")
-        ttk.Button(row, text="Conectar", command=connect).pack(side="left")
-        ttk.Button(row, text="Cerrar", command=win.destroy).pack(side="right")
-        status.pack(anchor="w", pady=(10, 0))
+        self.show("Lista")
+        if items:
+            self.list_window.add_items(items, name)
 
     def show_report(self):
-        win = tk.Toplevel(self.root)
-        win.title("Informe de la última descarga")
-        win.geometry("640x420")
-        txt = tk.Text(win, wrap="word", font=("Consolas", 9))
+        win = tema.dialog(self.root, "Informe de la última descarga", 680, 460)
+        body = ctk.CTkFrame(win, fg_color="transparent")
+        body.pack(fill="both", expand=True, padx=16, pady=16)
+        txt = tema.textbox(body, mono=True, wrap="word")
         txt.insert("1.0", core.last_report())
         txt.pack(fill="both", expand=True)
-        row = ttk.Frame(win, padding=6)
-        row.pack(fill="x")
+        row = ctk.CTkFrame(body, fg_color="transparent")
+        row.pack(fill="x", pady=(12, 0))
 
         def copy():
+            content = txt.get("1.0", "end")
             self.root.clipboard_clear()
-            self.root.clipboard_append(txt.get("1.0", "end"))
-            self.last_clip = txt.get("1.0", "end")
+            self.root.clipboard_append(content)
+            self.last_clip = content
+            note.configure(text="Copiado. Pégalo en el chat si algo falló.")
 
-        ttk.Button(row, text="Copiar informe", command=copy).pack(side="left")
-        ttk.Label(row, text="Pégalo en el chat si algo falló.").pack(side="left", padx=8)
+        tema.primary(row, "Copiar informe", copy, height=36, size=13, width=150).pack(side="left")
+        note = tema.label(row, "Pégalo en el chat si algo falló.", size=12, secondary=True)
+        note.pack(side="left", padx=12)
+        tema.secondary(row, "Cerrar", win.destroy, width=90).pack(side="right")
 
-    def options(self):
-        win = tk.Toplevel(self.root)
-        win.title("Opciones")
-        win.resizable(False, False)
-        f = ttk.Frame(win, padding=16)
-        f.pack(fill="both")
-        ttk.Label(f, text="Videos privados o que piden cuenta", font=("Segoe UI", 10, "bold")).pack(anchor="w")
-        ttk.Label(f, wraplength=380, text=BROWSER_HELP).pack(anchor="w", pady=(2, 6))
-        combo = browser_combo(f, width=40)
-        combo.pack(anchor="w")
-
-        ttk.Label(f, text="Motor de descarga", font=("Segoe UI", 10, "bold")).pack(anchor="w", pady=(14, 0))
-        eng = ttk.Label(f, text="yt-dlp: consultando…")
-        eng.pack(anchor="w")
-        threading.Thread(target=lambda: self.events.put(("label", eng, "yt-dlp " + core.ytdlp_version())),
-                         daemon=True).start()
-
-        def upd():
-            eng.configure(text="Actualizando…")
-            threading.Thread(target=lambda: self.events.put(
-                ("label", eng, (core.update_ytdlp(force=True) or "Actualizado") + f" (yt-dlp {core.ytdlp_version()})")),
-                daemon=True).start()
-
-        ttk.Button(f, text="Actualizar ahora", command=upd).pack(anchor="w", pady=4)
-        ttk.Label(f, text=f"Versión de la app: {VERSION}\nCarpeta: {core.downloads_dir()}",
-                  foreground="#666").pack(anchor="w", pady=(10, 0))
-
-        def ok():
-            self.cfg = core.load_config()
-            self.browser.refresh()
-            win.destroy()
-
-        ttk.Button(f, text="Cerrar", command=ok).pack(anchor="e", pady=(12, 0))
+    def options(self):  # compatibilidad: antes era una ventana aparte
+        self.show("Ajustes")
 
     def _set_status(self, text, pct):
-        self.status.configure(text=text)
+        self.status.configure(text=text, text_color=tema.TEXT)
         if pct is None:
             self.bar.stop()
-            self.bar.configure(mode="determinate", value=0)
+            self.bar.configure(mode="determinate")
+            self.bar.set(0)
         elif pct < 0:
-            if str(self.bar.cget("mode")) != "indeterminate":
+            if self.bar.cget("mode") != "indeterminate":
                 self.bar.configure(mode="indeterminate")
-                self.bar.start(12)
+                self.bar.start()
         else:
-            if str(self.bar.cget("mode")) != "determinate":
+            if self.bar.cget("mode") != "determinate":
                 self.bar.stop()
                 self.bar.configure(mode="determinate")
-            self.bar.configure(value=pct)
+            self.bar.set(max(0, min(pct, 100)) / 100)
+
+    def _add_history(self, text: str, state: str, tag: str, path: Path | None = None):
+        iid = self.history.insert("", 0, values=(text, state), tags=(tag,))
+        if path:
+            self.last_files[iid] = path
+        self.history_empty.place_forget()
 
     def _watch_clipboard(self):
         try:
@@ -316,7 +386,7 @@ class App:
                 if self.auto.get():
                     self.start(clip)
                 else:
-                    self.url.set(core.extract_url(clip))
+                    self._set_entry(core.extract_url(clip))
         self.root.after(1000, self._watch_clipboard)
 
     def _poll(self):
@@ -331,21 +401,22 @@ class App:
                         text += f"  ({waiting} en cola)"
                     self._set_status(text + (f" {pct:.0f}%" if pct >= 0 else "…"), pct)
                 elif kind == "busy":
-                    self.cancel_btn.configure(state="normal" if ev[1] else "disabled")
+                    self.cancel_btn.configure(state="normal" if ev[1] else "disabled",
+                                              text_color=tema.ACCENT if ev[1] else tema.TEXT_2)
                 elif kind == "done":
                     self.pending -= 1
                     files = ev[1]
                     for f in reversed(files):
-                        self.last_files.insert(0, f)
-                        self.history.insert(0, "✔ " + f.name)
+                        self._add_history(f.name, "✔ Descargado", "ok", f)
                     self._set_status(f"Guardado en Descargas\\{core.APP_NAME}: {files[0].name}"
                                      + (f" y {len(files) - 1} más" if len(files) > 1 else ""), 100)
+                    self.status.configure(text_color=tema.OK)
                     self._flash()
                 elif kind == "error":
                     self.pending -= 1
-                    self.last_files.insert(0, None)
-                    self.history.insert(0, "✖ " + ev[2][:90])
+                    self._add_history(ev[2][:90], "✖ Falló", "bad")
                     self._set_status("No se pudo descargar.", None)
+                    self.status.configure(text_color=tema.BAD)
                     messagebox.showerror("No se pudo descargar", ev[1] + "\n\nEn \"Ver informe\" está el detalle.",
                                          parent=self.root)
                 elif kind == "cancelled":
@@ -417,6 +488,13 @@ def self_test(out: Path) -> int:
     except Exception as e:
         lines.append(f"openpyxl: FALTA ({e})")
         ok = False
+    try:  # la interfaz moderna (customtkinter) y sus temas están incluidos
+        win = ctk.CTk()
+        win.destroy()
+        lines.append(f"customtkinter: {ctk.__version__}")
+    except Exception as e:
+        lines.append(f"customtkinter: FALLA ({e})")
+        ok = False
     claude = core.app_dir() / ("DescargarVideo-Claude.exe" if core.IS_WINDOWS else "DescargarVideo-Claude")
     lines.append(f"conexión con Claude: {claude.exists() or not getattr(sys, 'frozen', False)}")
     ok &= claude.exists() or not getattr(sys, "frozen", False)
@@ -436,11 +514,11 @@ def main():
     if core.IS_WINDOWS:
         try:
             import ctypes
-            ctypes.windll.shcore.SetProcessDpiAwareness(1)  # texto nítido en pantallas con escala
             ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Wilmer.DescargarVideo")
         except Exception:
             pass
-    root = tk.Tk()
+    tema.setup()
+    root = ctk.CTk()
     App(root, " ".join(args) if args else None)
     root.mainloop()
 

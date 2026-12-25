@@ -10,17 +10,22 @@ import random
 import webbrowser
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from tkinter import filedialog, messagebox, simpledialog, ttk
+from tkinter import filedialog, messagebox, ttk
+
+import customtkinter as ctk
 
 import core
-from navegador_ui import browser_combo
 import musica
+import tema
+from navegador_ui import browser_choice
 
 SEARCH_THREADS = 3
 
 
 class ListWindow:
-    def __init__(self, app, items=None, name="Lista"):
+    """Sección "Lista" de la ventana principal."""
+
+    def __init__(self, app, parent, items=None, name="Lista"):
         self.app = app
         self.root = app.root
         self.items: list[musica.Item] = []
@@ -28,86 +33,88 @@ class ListWindow:
         self.events: "queue.Queue[tuple]" = queue.Queue()
         self.cancel = threading.Event()
         self.busy = False
+        self.frame = f = parent
+        self.win = parent.winfo_toplevel()  # para los diálogos
 
-        self.win = win = tk.Toplevel(self.root)
-        win.title("Lista de canciones")
-        win.geometry("900x560")
-        win.minsize(700, 420)
-        win.protocol("WM_DELETE_WINDOW", self.close)
-
-        f = ttk.Frame(win, padding=12)
-        f.pack(fill="both", expand=True)
-
-        ttk.Label(f, text="Lista de canciones", style="Title.TLabel").pack(anchor="w")
-        ttk.Label(f, wraplength=860, text=(
-            "Importa un Excel con los nombres de las canciones (una por fila; si tiene columnas \"Canción\" y "
-            "\"Artista\" se usan las dos). Cada una se busca sola en YouTube y se elige la versión original. "
-            "Doble clic en una fila para cambiar el video elegido.")).pack(anchor="w", pady=(2, 8))
-
-        top = ttk.Frame(f)
+        # ---- barra de acciones
+        top = ctk.CTkFrame(f, fg_color="transparent")
         top.pack(fill="x")
-        ttk.Button(top, text="📂  Importar Excel…", command=self.import_file).pack(side="left")
-        ttk.Button(top, text="Pegar lista", command=self.paste_list).pack(side="left", padx=4)
-        ttk.Button(top, text="Agregar canción", command=self.add_one).pack(side="left")
-        ttk.Button(top, text="Guardar resultados…", command=self.save).pack(side="left", padx=4)
-        ttk.Button(top, text="Vaciar", command=self.clear).pack(side="left")
+        tema.primary(top, "📂  Importar Excel", self.import_file, height=38, size=13, width=160).pack(side="left")
+        tema.secondary(top, "Pegar lista", self.paste_list, width=110).pack(side="left", padx=(8, 0))
+        tema.secondary(top, "Agregar canción", self.add_one, width=140).pack(side="left", padx=(8, 0))
+        tema.ghost(top, "Vaciar", self.clear).pack(side="right")
+        tema.ghost(top, "Guardar resultados", self.save).pack(side="right", padx=4)
         self.auto = tk.BooleanVar(value=app.cfg.get("lista_auto_buscar", True))
-        ttk.Checkbutton(top, text="Buscar al importar", variable=self.auto).pack(side="right")
+        tema.switch(top, "Buscar al importar", self.auto).pack(side="right", padx=8)
 
+        # ---- tabla
+        card = tema.card(f)
+        card.pack(fill="both", expand=True, pady=12)
+        tf = ctk.CTkFrame(card, fg_color="transparent")
+        tf.pack(fill="both", expand=True, padx=10, pady=10)
         cols = ("n", "query", "found", "dur", "status")
-        tf = ttk.Frame(f)
-        tf.pack(fill="both", expand=True, pady=8)
-        self.tree = ttk.Treeview(tf, columns=cols, show="headings", selectmode="extended")
-        for c, text, w, st in (("n", "#", 40, False), ("query", "Canción buscada", 230, True),
-                               ("found", "Encontrado en YouTube", 330, True), ("dur", "Duración", 70, False),
-                               ("status", "Estado", 140, False)):
-            self.tree.heading(c, text=text)
+        self.tree = ttk.Treeview(tf, columns=cols, show="headings", selectmode="extended", style="DV.Treeview")
+        for c, text, w, st in (("n", "#", 44, False), ("query", "Canción buscada", 240, True),
+                               ("found", "Encontrado", 340, True), ("dur", "Duración", 92, False),
+                               ("status", "Estado", 150, False)):
+            self.tree.heading(c, text=text, anchor="w" if st else "center")
             self.tree.column(c, width=w, stretch=st, anchor="w" if st else "center")
-        sb = ttk.Scrollbar(tf, orient="vertical", command=self.tree.yview)
+        sb = tema.scrollbar(tf, self.tree.yview)
         self.tree.configure(yscrollcommand=sb.set)
         self.tree.pack(side="left", fill="both", expand=True)
         sb.pack(side="right", fill="y")
-        self.tree.tag_configure("ok", foreground="#137333")
-        self.tree.tag_configure("bad", foreground="#c5221f")
-        self.tree.tag_configure("work", foreground="#1a73e8")
+        tema.tree_tags(self.tree)
         self.tree.bind("<Double-Button-1>", lambda e: self.change_result())
         self.tree.bind("<Delete>", lambda e: self.remove())
         self.tree.bind("<Button-3>", self._menu)
+        self.empty = tema.label(tf, "Importa un Excel o pega una lista con una canción por fila.\n"
+                                    "Si tiene columnas \"Canción\" y \"Artista\" se usan las dos. Cada canción se busca "
+                                    "sola en YouTube;\ndoble clic en una fila para cambiar el video elegido.",
+                                size=13, secondary=True, justify="center")
+        self.empty.place(relx=0.5, rely=0.5, anchor="center")
 
-        self.menu = tk.Menu(win, tearoff=0)
+        self.menu = tema.menu(self.win)
         self.menu.add_command(label="Cambiar video elegido…", command=self.change_result)
         self.menu.add_command(label="Editar búsqueda…", command=self.edit_query)
         self.menu.add_command(label="Abrir en YouTube", command=self.open_youtube)
         self.menu.add_separator()
         self.menu.add_command(label="Quitar de la lista", command=self.remove)
 
-        row = ttk.Frame(f)
+        # ---- barra inferior
+        bottom = tema.card(f)
+        bottom.pack(fill="x")
+        bi = ctk.CTkFrame(bottom, fg_color="transparent")
+        bi.pack(fill="x", padx=16, pady=14)
+        row = ctk.CTkFrame(bi, fg_color="transparent")
         row.pack(fill="x")
-        ttk.Label(row, text="Formato:").pack(side="left")
+        col = ctk.CTkFrame(row, fg_color="transparent")
+        col.pack(side="left")
+        tema.label(col, "Formato", size=12, secondary=True).pack(anchor="w")
         self.q_keys = ["audio"] + [k for k in core.QUALITIES if k != "audio"]
-        self.quality = ttk.Combobox(row, state="readonly", width=28, values=[core.QUALITIES[k] for k in self.q_keys])
         q = app.cfg.get("lista_calidad", "audio")
-        self.quality.current(self.q_keys.index(q) if q in self.q_keys else 0)
-        self.quality.pack(side="left", padx=6)
-        ttk.Label(row, text="Navegador:").pack(side="left", padx=(10, 0))
-        self.browser = browser_combo(row, width=30)
-        self.browser.pack(side="left", padx=6)
-        self.cancel_btn = ttk.Button(row, text="Cancelar", command=self.cancel.set, state="disabled")
-        self.cancel_btn.pack(side="right")
-        self.dl_btn = ttk.Button(row, text="⬇  Descargar todo", style="Big.TButton", command=self.download_all)
-        self.dl_btn.pack(side="right", padx=6)
-        self.search_btn = ttk.Button(row, text="🔎  Buscar en YouTube", command=self.search_all)
-        self.search_btn.pack(side="right")
+        self.quality = tema.Choice(col, self.q_keys, core.QUALITIES.get, q if q in self.q_keys else "audio", width=210)
+        self.quality.pack(anchor="w", pady=(2, 0))
+        col = ctk.CTkFrame(row, fg_color="transparent")
+        col.pack(side="left", padx=12)
+        tema.label(col, "Navegador", size=12, secondary=True).pack(anchor="w")
+        self.browser = browser_choice(col, width=250)
+        self.browser.pack(anchor="w", pady=(2, 0))
+        self.dl_btn = tema.primary(row, "⬇   Descargar todo", self.download_all, width=200)
+        self.dl_btn.pack(side="right", anchor="s")
+        self.search_btn = tema.secondary(row, "🔎  Buscar en YouTube", self.search_all, height=46, width=180)
+        self.search_btn.pack(side="right", anchor="s", padx=8)
 
-        self.status = ttk.Label(f, text="Importa un Excel para empezar.", wraplength=860)
-        self.status.pack(anchor="w", pady=(8, 2))
-        self.bar = ttk.Progressbar(f, mode="determinate", maximum=100)
-        self.bar.pack(fill="x")
-        bottom = ttk.Frame(f)
-        bottom.pack(fill="x", pady=(6, 0))
-        ttk.Button(bottom, text="Abrir carpeta", command=self.open_folder).pack(side="left")
+        srow = ctk.CTkFrame(bi, fg_color="transparent")
+        srow.pack(fill="x", pady=(12, 0))
+        self.status = tema.label(srow, "Importa un Excel para empezar.", size=12, wraplength=700)
+        self.status.pack(side="left", fill="x", expand=True)
+        tema.ghost(srow, "📂  Abrir carpeta", self.open_folder).pack(side="right")
+        self.cancel_btn = tema.ghost(srow, "Cancelar", self.cancel.set, state="disabled")
+        self.cancel_btn.pack(side="right", padx=4)
+        self.bar = tema.progress(bi)
+        self.bar.pack(fill="x", pady=(8, 0))
 
-        win.after(100, self._poll)
+        self.frame.after(100, self._poll)
         if items:
             self.add_items(items, name)
 
@@ -131,7 +138,7 @@ class ListWindow:
             self.search_all()
 
     def _row(self, i, it):
-        tag = ("ok" if it.status in ("Encontrada", "Enlace directo", "Elegida a mano") or it.status.startswith("Descargada") else
+        tag = ("ok" if it.status.startswith("Descargada") else
                "bad" if it.status.startswith(("Sin", "Error", "Falló")) else
                "work" if it.status.endswith("…") or "%" in it.status else "")
         found = it.title + (f"  ·  {it.channel}" if it.channel else "")
@@ -142,6 +149,10 @@ class ListWindow:
         for i, it in enumerate(self.items):
             values, tags = self._row(i, it)
             self.tree.insert("", "end", iid=str(i), values=values, tags=tags)
+        if self.items:
+            self.empty.place_forget()
+        else:
+            self.empty.place(relx=0.5, rely=0.5, anchor="center")
 
     def _update(self, i):
         if 0 <= i < len(self.items) and self.tree.exists(str(i)):
@@ -176,14 +187,13 @@ class ListWindow:
         self.add_items(items, Path(path).stem)
 
     def paste_list(self):
-        dlg = tk.Toplevel(self.win)
-        dlg.title("Pegar lista")
-        dlg.geometry("520x380")
-        ttk.Label(dlg, padding=8, wraplength=500, text=(
-            "Escribe o pega una canción por línea (también puedes copiar las celdas desde Excel). "
-            "Ejemplo: Juan Gabriel - Querida")).pack(anchor="w")
-        txt = tk.Text(dlg, wrap="none", font=("Segoe UI", 10))
-        txt.pack(fill="both", expand=True, padx=8)
+        dlg = tema.dialog(self.win, "Pegar lista", 560, 440)
+        body = ctk.CTkFrame(dlg, fg_color="transparent")
+        body.pack(fill="both", expand=True, padx=18, pady=16)
+        tema.label(body, "Una canción por línea (también puedes copiar las celdas desde Excel). "
+                         "Ejemplo: Juan Gabriel - Querida", size=12, secondary=True, wraplength=520).pack(anchor="w")
+        txt = tema.textbox(body, wrap="none")
+        txt.pack(fill="both", expand=True, pady=10)
         try:
             clip = self.root.clipboard_get()
             if "\n" in clip.strip():
@@ -197,11 +207,14 @@ class ListWindow:
             if items:
                 self.add_items(items, "Lista " + time.strftime("%Y-%m-%d"))
 
-        ttk.Button(dlg, text="Agregar", command=ok).pack(anchor="e", padx=8, pady=8)
-        txt.focus_set()
+        row = ctk.CTkFrame(body, fg_color="transparent")
+        row.pack(fill="x")
+        tema.primary(row, "Agregar", ok, height=36, size=13, width=110).pack(side="right")
+        tema.secondary(row, "Cancelar", dlg.destroy, width=100).pack(side="right", padx=8)
+        dlg.after(300, txt.focus_set)
 
     def add_one(self):
-        q = simpledialog.askstring("Agregar canción", "Nombre de la canción (y artista):", parent=self.win)
+        q = tema.ask_text(self.win, "Agregar canción", "Nombre de la canción (y artista):")
         if q and q.strip():
             self.add_items(musica.items_from_text(q.strip()), "Lista " + time.strftime("%Y-%m-%d"), search=True)
 
@@ -238,7 +251,7 @@ class ListWindow:
         if not sel or self.busy:
             return
         it = self.items[sel[0]]
-        q = simpledialog.askstring("Editar búsqueda", "Buscar en YouTube:", initialvalue=it.query, parent=self.win)
+        q = tema.ask_text(self.win, "Editar búsqueda", "Buscar en YouTube:", it.query)
         if q and q.strip():
             it.query, it.url, it.title, it.channel, it.duration = q.strip(), None, "", "", None
             it.status, it.candidates = "Pendiente", []
@@ -260,34 +273,31 @@ class ListWindow:
             if not self.busy:
                 self._start(self._search_job, [idx])
             return
-        dlg = tk.Toplevel(self.win)
-        dlg.title("Elegir video")
-        dlg.geometry("640x300")
-        ttk.Label(dlg, padding=8, text=f"Resultados para: {it.query}").pack(anchor="w")
-        lb = tk.Listbox(dlg, font=("Segoe UI", 10), activestyle="none")
-        lb.pack(fill="both", expand=True, padx=8)
-        for c in it.candidates:
-            mark = "✔ " if c["url"] == it.url else "    "
-            lb.insert("end", f"{mark}{c['title']}  ·  {c.get('channel', '')}  ({musica.fmt_duration(c.get('duration'))})")
-        row = ttk.Frame(dlg, padding=8)
-        row.pack(fill="x")
+        dlg = tema.dialog(self.win, "Elegir video", 680, 380)
+        body = ctk.CTkFrame(dlg, fg_color="transparent")
+        body.pack(fill="both", expand=True, padx=18, pady=16)
+        tema.label(body, f"Resultados para: {it.query}", size=14, bold=True).pack(anchor="w")
+        choice = tk.IntVar(value=next((n for n, c in enumerate(it.candidates) if c["url"] == it.url), 0))
+        lst = ctk.CTkScrollableFrame(body, fg_color=tema.FIELD, corner_radius=tema.RADIUS)
+        lst.pack(fill="both", expand=True, pady=10)
+        for n, c in enumerate(it.candidates):
+            ctk.CTkRadioButton(lst, text=f"{c['title']}  ·  {c.get('channel', '')}  ({musica.fmt_duration(c.get('duration'))})",
+                               variable=choice, value=n, font=tema.font(13), text_color=tema.TEXT,
+                               fg_color=tema.ACCENT, hover_color=tema.ACCENT_HOVER).pack(anchor="w", padx=8, pady=5)
 
         def pick():
-            s = lb.curselection()
-            if s:
-                musica.choose(it, it.candidates[s[0]])
-                it.status = "Elegida a mano"
-                self._update(idx)
+            musica.choose(it, it.candidates[choice.get()])
+            it.status = "Elegida a mano"
+            self._update(idx)
             dlg.destroy()
 
         def listen():
-            s = lb.curselection()
-            if s:
-                webbrowser.open(it.candidates[s[0]]["url"])
+            webbrowser.open(it.candidates[choice.get()]["url"])
 
-        lb.bind("<Double-Button-1>", lambda e: pick())
-        ttk.Button(row, text="Usar este", command=pick).pack(side="right")
-        ttk.Button(row, text="Ver en YouTube", command=listen).pack(side="right", padx=6)
+        row = ctk.CTkFrame(body, fg_color="transparent")
+        row.pack(fill="x")
+        tema.primary(row, "Usar este", pick, height=36, size=13, width=120).pack(side="right")
+        tema.secondary(row, "Ver en YouTube", listen, width=140).pack(side="right", padx=8)
 
     def search_all(self):
         todo = [i for i, it in enumerate(self.items) if not it.url and not it.status.startswith("Sin")]
@@ -313,12 +323,7 @@ class ListWindow:
         core.open_path(self.dest() if self.items else core.downloads_dir())
 
     def close(self):
-        if self.busy and not messagebox.askyesno("Cerrar", "Todavía se está trabajando en la lista. ¿Cancelar y cerrar?",
-                                                 parent=self.win):
-            return
         self.cancel.set()
-        self.win.destroy()
-        self.app.list_window = None
 
     # ------------------------------------------------------------ trabajo en segundo plano
 
@@ -330,7 +335,7 @@ class ListWindow:
         self.cancel.clear()
         for b in (self.search_btn, self.dl_btn):
             b.configure(state="disabled")
-        self.cancel_btn.configure(state="normal")
+        self.cancel_btn.configure(state="normal", text_color=tema.ACCENT)
         threading.Thread(target=self._run, args=(job, args), daemon=True).start()
 
     def _run(self, job, args):
@@ -495,7 +500,7 @@ class ListWindow:
 
     def _set_status(self, text, pct):
         self.status.configure(text=text)
-        self.bar.configure(value=pct or 0)
+        self.bar.set(max(0, min(pct or 0, 100)) / 100)
 
     def _poll(self):
         try:
@@ -505,11 +510,14 @@ class ListWindow:
                     self._update(ev[1])
                 elif ev[0] == "status":
                     self._set_status(ev[1], ev[2])
+                    if "navegador" in ev[1].lower() or ev[1].startswith("Terminado"):
+                        import navegador_ui
+                        navegador_ui.refresh_all()  # el modo automático pudo encontrar un navegador
                 elif ev[0] == "idle":
                     self.busy = False
                     for b in (self.search_btn, self.dl_btn):
                         b.configure(state="normal")
-                    self.cancel_btn.configure(state="disabled")
+                    self.cancel_btn.configure(state="disabled", text_color=tema.TEXT_2)
                 elif ev[0] == "bell":
                     try:
                         self.win.bell()
@@ -520,6 +528,6 @@ class ListWindow:
         except tk.TclError:
             return
         try:
-            self.win.after(150, self._poll)
+            self.frame.after(150, self._poll)
         except tk.TclError:
             pass
