@@ -1,0 +1,9 @@
+{"name":"Clásicos de los 80","items":[
+{"id":1,"query":"Earth, Wind & Fire - Let's Groove","url":"https://www.youtube.com/watch?v=Dh-ULbQmmF8","title":"Earth, Wind & Fire - Let's Groove (Official HD Video)","channel":"Earth, Wind & Fire","duration":338,"state":"DONE","detail":"","direct":false,"candidates":[]},
+{"id":2,"query":"Michael Jackson - Billie Jean","url":"https://www.youtube.com/watch?v=Zi_XLOBDo_Y","title":"Michael Jackson - Billie Jean (Official Video)","channel":"Michael Jackson","duration":294,"state":"DONE","detail":"","direct":false,"candidates":[]},
+{"id":3,"query":"a-ha - Take On Me","url":"https://www.youtube.com/watch?v=djV11Xbc914","title":"a-ha - Take On Me (Official Video) [4K]","channel":"a-ha","duration":245,"state":"FOUND","detail":"","direct":false,"candidates":[]},
+{"id":4,"query":"Soda Stereo - De Música Ligera","url":"https://www.youtube.com/watch?v=Zl7oVbKqJ8s","title":"Soda Stereo - De Música Ligera (Official Video)","channel":"Soda Stereo","duration":212,"state":"FOUND","detail":"","direct":false,"candidates":[]},
+{"id":5,"query":"Canción que no existe xyz","state":"NOT_FOUND","detail":"","direct":false,"candidates":[]},
+{"id":6,"query":"Queen - Bohemian Rhapsody","url":"https://www.youtube.com/watch?v=fJ9rUzIMcZQ","title":"Queen – Bohemian Rhapsody (Official Video Remastered)","channel":"Queen Official","duration":359,"state":"FAILED","detail":"YouTube pidió confirmar que no eres un robot.","direct":false,"candidates":[]},
+{"id":7,"query":"Madonna - Like a Prayer","state":"PENDING","detail":"","direct":false,"candidates":[]}
+]}
