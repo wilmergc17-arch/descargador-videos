@@ -773,12 +773,12 @@ class BrowserActivity : AppCompatActivity() {
               }
               // Si no hay <video> visible pero la página sí está bajando video, el recuadro más grande con forma de reproductor.
               function guessPlayer() {
-                if (!playsVideo()) return null;
+                if (innerWidth < 300 || !playsVideo()) return null;
                 var best = null, area = 0;
-                document.querySelectorAll('[class*="player" i],[id*="player" i],[class*="vid" i],[data-module*="video" i]').forEach(function(e) {
+                document.querySelectorAll('[class*="player" i],[id*="player" i],[data-module*="videoplayer" i]').forEach(function(e) {
                   var r = e.getBoundingClientRect();
                   var ratio = r.width / Math.max(r.height, 1);
-                  if (fits(r) && r.width >= innerWidth * 0.6 && ratio > 1.1 && ratio < 2.6 && r.width * r.height > area) {
+                  if (fits(r) && r.width >= innerWidth * 0.8 && ratio > 1.1 && ratio < 2.6 && r.width * r.height > area) {
                     area = r.width * r.height; best = e;
                   }
                 });
@@ -789,7 +789,8 @@ class BrowserActivity : AppCompatActivity() {
               function scan() {
                 var list = videos(document, []);
                 targets = list.filter(function(v) { return box(v); });
-                if (!targets.length) { var g = guessPlayer(); if (g) targets.push(g); }
+                // Solo si la página no tiene ningún <video> (ni fuera de la pantalla) se adivina el reproductor.
+                if (!list.length) { var g = guessPlayer(); if (g) targets.push(g); }
                 btns.forEach(function(b, v) { if (targets.indexOf(v) < 0) b.style.display = 'none'; });
                 list.forEach(function(v) { var s = src(v); if (s) { try { Descargador.found(s); } catch (x) {} } });
                 place();
