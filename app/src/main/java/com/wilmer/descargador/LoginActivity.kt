@@ -32,16 +32,8 @@ class LoginActivity : AppCompatActivity() {
         web.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 val url = request.url.toString()
-                // Google y Apple bloquean sus inicios de sesión dentro de otras apps: la pantalla se queda en blanco.
-                val host = request.url.host.orEmpty()
-                if (host.endsWith("accounts.google.com") || host.endsWith("appleid.apple.com")) {
-                    Toast.makeText(
-                        this@LoginActivity,
-                        "Google no permite iniciar sesión dentro de otras apps. Entra con tu correo o teléfono y contraseña.",
-                        Toast.LENGTH_LONG
-                    ).show()
-                    return true
-                }
+                // Google y Apple bloquean sus inicios de sesión dentro de otras apps: se avisa en vez de quedar en blanco.
+                if (popups.blocked(request)) return true
                 return !url.startsWith("http") || Links.isAppStore(url)
             }
         }
