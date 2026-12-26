@@ -45,7 +45,10 @@ import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import kotlin.math.abs
 import kotlin.math.hypot
 
@@ -71,7 +74,7 @@ class BrowserActivity : AppCompatActivity() {
     private var loading = false
     private var desktop = false
 
-    private val analyzer = Executors.newSingleThreadExecutor()
+    private val analyzer = Executors.newCachedThreadPool()
     private val analyses = ConcurrentHashMap<String, Analysis>()
 
     /** Partes de la hoja abierta que se rellenan cuando termina el análisis de [SheetParts.url]. */
@@ -285,8 +288,10 @@ class BrowserActivity : AppCompatActivity() {
         web.loadUrl(url)
     }
 
-    private fun addMedia(url: String) {
-        if (!isMedia(url)) return
+    private fun addMedia(raw: String) {
+        if (!isMedia(raw)) return
+        // Los reproductores piden el mismo video por trozos (&bytes=0-…): se guarda una sola vez, completo.
+        val url = withoutRange(raw)
         runOnUiThread {
             if (media.add(url)) {
                 badge.text = if (media.size > 99) "99+" else media.size.toString()
@@ -412,30 +417,23 @@ class BrowserActivity : AppCompatActivity() {
         analyses[pageUrl] = Analysis()
         analyzer.execute {
             val result = try {
-                Engine.ensureReady(this)
-                val request = YoutubeDLRequest(pageUrl).apply {
-                    addOption("--no-playlist")
-                    Cookies.fileIfAny(this@BrowserActivity)?.let { addOption("--cookies", it.absolutePath) }
-                }
-                val info = YoutubeDL.getInstance().getInfo(request)
-                val formats = info.formats.orEmpty()
-                fun size(f: com.yausername.youtubedl_android.mapper.VideoFormat) =
-                    f.fileSize.takeIf { it > 0 } ?: f.fileSizeApproximate.coerceAtLeast(0)
-                val bestAudio = formats
-                    .filter { it.vcodec == "none" && it.acodec != null && it.acodec != "none" }
-                    .maxOfOrNull { size(it) } ?: 0L
-                val qualities = formats
-                    .filter { it.height > 0 && it.vcodec != "none" && !it.formatId.orEmpty().contains("storyboard") }
-                    .groupBy { it.height }
-                    .map { (h, list) ->
-                        val f = list.maxBy { it.tbr }
-                        val audio = if (f.acodec == "none") bestAudio else 0L
-                        Quality(h, size(f).let { if (it > 0) it + audio else 0L }, f.ext ?: "mp4", f.fps)
+                // Ok.ru: leer la página directamente es mucho más rápido que yt-dlp.
+                val okHeights = if (OkRuApi.handles(pageUrl)) OkRuApi.qualities(pageUrl) else emptyList()
+                if (okHeights.isNotEmpty()) {
+                    Analysis(true, null, okHeights.map { Quality(it, 0, "mp4", 0) })
+                } else {
+                    val job = analyzer.submit<Analysis> { ytDlpAnalysis(pageUrl) }
+                    try {
+                        job.get(ANALYSIS_TIMEOUT_S, TimeUnit.SECONDS)
+                    } catch (e: TimeoutException) {
+                        job.cancel(true)
+                        Analysis(true, error = TIMEOUT)
+                    } catch (e: ExecutionException) {
+                        throw (e.cause as? Exception) ?: e
                     }
-                    .sortedByDescending { it.height }
-                Analysis(true, info.title, qualities, bestAudio)
+                }
             } catch (e: Exception) {
-                Analysis(true, error = e.message?.lines()?.lastOrNull { it.startsWith("ERROR:") } ?: e.message)
+                Analysis(true, error = e.message?.lines()?.lastOrNull { it.startsWith("ERROR:") } ?: e.message ?: "error")
             }
             analyses[pageUrl] = result
             runOnUiThread {
@@ -445,6 +443,32 @@ class BrowserActivity : AppCompatActivity() {
                 }
             }
         }
+    }
+
+    private fun ytDlpAnalysis(pageUrl: String): Analysis {
+        Engine.ensureReady(this)
+        val request = YoutubeDLRequest(pageUrl).apply {
+            addOption("--no-playlist")
+            addOption("--socket-timeout", "15")
+            Cookies.fileIfAny(this@BrowserActivity)?.let { addOption("--cookies", it.absolutePath) }
+        }
+        val info = YoutubeDL.getInstance().getInfo(request)
+        val formats = info.formats.orEmpty()
+        fun size(f: com.yausername.youtubedl_android.mapper.VideoFormat) =
+            f.fileSize.takeIf { it > 0 } ?: f.fileSizeApproximate.coerceAtLeast(0)
+        val bestAudio = formats
+            .filter { it.vcodec == "none" && it.acodec != null && it.acodec != "none" }
+            .maxOfOrNull { size(it) } ?: 0L
+        val qualities = formats
+            .filter { it.height > 0 && it.vcodec != "none" && !it.formatId.orEmpty().contains("storyboard") }
+            .groupBy { it.height }
+            .map { (h, list) ->
+                val f = list.maxBy { it.tbr }
+                val audio = if (f.acodec == "none") bestAudio else 0L
+                Quality(h, size(f).let { if (it > 0) it + audio else 0L }, f.ext ?: "mp4", f.fps)
+            }
+            .sortedByDescending { it.height }
+        return Analysis(true, info.title, qualities, bestAudio)
     }
 
     private fun fillFormats(videoBox: LinearLayout, audioBox: LinearLayout, pageUrl: String, a: Analysis, dialog: BottomSheetDialog) {
@@ -466,16 +490,24 @@ class BrowserActivity : AppCompatActivity() {
                     trackThickness = dp(3)
                 })
                 addView(TextView(this@BrowserActivity).apply {
-                    text = "Buscando los formatos disponibles…"
+                    text = "Buscando las calidades de este video…"
                     setTextAppearance(R.style.Text_Body)
                     setPadding(dp(16), 0, 0, 0)
                 })
             })
+            // Mientras busca, ya se puede bajar en la mejor calidad sin esperar.
+            videoBox.addView(row(R.drawable.ic_video, "Mejor calidad", "MP4 · sin esperar la lista") { pick("el video", Formato(), false) })
         } else if (a.error != null) {
-            videoBox.addView(note("No encontré un video en esta página. Abre el video, dale play y vuelve a tocar el botón, o elige uno de los archivos detectados abajo."))
-            videoBox.addView(row(R.drawable.ic_video, "Intentar de todos modos", "Mejor calidad disponible") {
-                pick("el video", Formato(), false)
-            })
+            videoBox.addView(note(
+                if (a.error == TIMEOUT) "La lista de calidades tardó demasiado. Igual puedes elegir una calidad:"
+                else "No pude leer las calidades de esta página. Puedes intentar con una de estas, o con los archivos detectados abajo:"
+            ))
+            videoBox.addView(row(R.drawable.ic_video, "Mejor calidad", "MP4 · la más alta disponible") { pick("el video", Formato(), false) })
+            for (h in listOf(1080, 720, 480, 360)) {
+                videoBox.addView(row(R.drawable.ic_video, qualityName(h), "MP4 · o la más cercana por debajo") {
+                    pick(qualityName(h), Formato(height = h), false)
+                })
+            }
             analyses.remove(pageUrl) // al volver a abrir la hoja se analiza otra vez (la página pudo cambiar).
         } else {
             videoBox.addView(row(R.drawable.ic_video, "Mejor calidad", "MP4 · recomendado") { pick("el video", Formato(), false) })
@@ -504,15 +536,21 @@ class BrowserActivity : AppCompatActivity() {
             content.addView(note("Si el video no aparece arriba, dale play en la página: los archivos que se reproduzcan aparecerán aquí."))
             return
         }
+        // Ok.ru/VK: una fila por calidad (type=), la mejor primero; el resto, el más reciente primero.
         val items = media.toList().asReversed()
+            .distinctBy { u -> if (CDN_VIDEO.containsMatchIn(u)) "${Uri.parse(u).host}#${OkRuApi.quality(u)}" else u }
+            .sortedByDescending { u -> if (CDN_VIDEO.containsMatchIn(u)) OkRuApi.quality(u) else -1 }
         items.forEachIndexed { i, u ->
             val uri = Uri.parse(u)
+            val height = if (CDN_VIDEO.containsMatchIn(u)) OkRuApi.heightOfType(OkRuApi.quality(u)) else null
             val kind = when {
                 u.contains(".m3u8", true) -> "Stream HLS"
                 u.contains(".mpd", true) -> "Stream DASH"
+                height != null -> "MP4 · ${qualityName(height)}"
                 else -> Http.guessExtension(u, null).uppercase(Locale.ROOT)
             }
-            val sub = "${uri.host} · ${uri.lastPathSegment?.take(40) ?: ""}" + if (i == 0) " · el más reciente" else ""
+            val name = uri.lastPathSegment?.take(40)?.let { " · $it" }.orEmpty()
+            val sub = "${uri.host}$name" + if (i == 0 && height == null) " · el más reciente" else ""
             content.addView(row(R.drawable.ic_play, kind, sub) {
                 DownloadService.start(this, u, audioOnly = false, referer = web.url ?: u)
                 Toast.makeText(this, "Descargando… mira la notificación", Toast.LENGTH_SHORT).show()
@@ -666,6 +704,20 @@ class BrowserActivity : AppCompatActivity() {
         // CDN de Ok.ru/VK: los videos no llevan extensión, solo parámetros (…okcdn.ru/?expires=…&type=3…).
         private val CDN_VIDEO = Regex("""^https://[^/]+\.(okcdn\.ru|mycdn\.me|vkuser\.net|vkuservideo\.net)/.*expires=""")
 
+        private val RANGE_PARAMS = setOf("bytes", "range", "rn", "rbuf")
+
+        fun withoutRange(url: String): String {
+            val uri = Uri.parse(url)
+            val names = runCatching { uri.queryParameterNames }.getOrNull() ?: return url
+            if (names.none { it in RANGE_PARAMS }) return url
+            val b = uri.buildUpon().clearQuery()
+            for (n in names) if (n !in RANGE_PARAMS) uri.getQueryParameters(n).forEach { b.appendQueryParameter(n, it) }
+            return b.build().toString()
+        }
+
+        private const val TIMEOUT = "timeout"
+        private const val ANALYSIS_TIMEOUT_S = 45L
+
         fun isMedia(url: String): Boolean =
             url.startsWith("http") && !url.contains(".m4s", true) &&
                 (MEDIA.containsMatchIn(url) || CDN_VIDEO.containsMatchIn(url))
@@ -676,7 +728,7 @@ class BrowserActivity : AppCompatActivity() {
             (function() {
               if (window.__bajalo) return; window.__bajalo = true;
               var btns = new Map();
-              function src(v) { var s = v.currentSrc || v.src || ''; return s.indexOf('http') === 0 ? s : ''; }
+              function src(v) { var s = (v.tagName === 'VIDEO' && (v.currentSrc || v.src)) || ''; return s.indexOf('http') === 0 ? s : ''; }
               function make(v) {
                 var b = document.createElement('div');
                 b.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" style="vertical-align:-3px;margin-right:6px"><path fill="#fff" d="M5,20h14v-2H5V20zM19,9h-4V3H9v6H5l7,7L19,9z"/></svg>Descargar';
@@ -693,24 +745,71 @@ class BrowserActivity : AppCompatActivity() {
                 }, true);
                 return b;
               }
+              // Videos de la página, también los que están dentro de componentes con shadow DOM.
+              function videos(root, out) {
+                root.querySelectorAll('video').forEach(function(v) { out.push(v); });
+                root.querySelectorAll('*').forEach(function(e) { if (e.shadowRoot) videos(e.shadowRoot, out); });
+                return out;
+              }
+              function fits(r) {
+                return r.width >= 120 && r.height >= 68 && r.bottom > 40 && r.top < innerHeight - 40 && r.right > 0 && r.left < innerWidth;
+              }
+              // Algunos reproductores (Ok.ru) dejan el <video> de 0×0 o tapado: se usa el recuadro del reproductor.
+              function box(v) {
+                var e = v;
+                for (var i = 0; e && i < 6; i++) {
+                  var r = e.getBoundingClientRect();
+                  if (fits(r)) return r;
+                  e = e.parentElement || (e.getRootNode && e.getRootNode().host);
+                }
+                return null;
+              }
+              function playsVideo() {
+                try {
+                  return performance.getEntriesByType('resource').some(function(e) {
+                    return /\.(mp4|m3u8|mpd|webm)|okcdn\.ru|mycdn\.me|vkuser|videoplayback/i.test(e.name);
+                  });
+                } catch (x) { return false; }
+              }
+              // Si no hay <video> visible pero la página sí está bajando video, el recuadro más grande con forma de reproductor.
+              function guessPlayer() {
+                if (!playsVideo()) return null;
+                var best = null, area = 0;
+                document.querySelectorAll('[class*="player" i],[id*="player" i],[class*="vid" i],[data-module*="video" i]').forEach(function(e) {
+                  var r = e.getBoundingClientRect();
+                  var ratio = r.width / Math.max(r.height, 1);
+                  if (fits(r) && r.width >= innerWidth * 0.6 && ratio > 1.1 && ratio < 2.6 && r.width * r.height > area) {
+                    area = r.width * r.height; best = e;
+                  }
+                });
+                return best;
+              }
+              var targets = [];
+              // Cada 0,8 s se buscan los videos; al desplazar solo se reacomodan los botones.
+              function scan() {
+                var list = videos(document, []);
+                targets = list.filter(function(v) { return box(v); });
+                if (!targets.length) { var g = guessPlayer(); if (g) targets.push(g); }
+                btns.forEach(function(b, v) { if (targets.indexOf(v) < 0) b.style.display = 'none'; });
+                list.forEach(function(v) { var s = src(v); if (s) { try { Descargador.found(s); } catch (x) {} } });
+                place();
+              }
               function place() {
                 var root = document.fullscreenElement || document.webkitFullscreenElement || document.body || document.documentElement;
-                document.querySelectorAll('video').forEach(function(v) {
+                if (!root) return;
+                targets.forEach(function(v) {
                   var b = btns.get(v);
                   if (!b) { b = make(v); btns.set(v, b); }
                   if (b.parentNode !== root) root.appendChild(b);
-                  var s = src(v); if (s) { try { Descargador.found(s); } catch (x) {} }
-                  var r = v.getBoundingClientRect();
-                  var visible = r.width >= 120 && r.height >= 68 && r.bottom > 40 && r.top < innerHeight - 40 &&
-                    r.right > 0 && r.left < innerWidth && getComputedStyle(v).visibility !== 'hidden';
-                  if (!visible) { b.style.display = 'none'; return; }
+                  var r = v.tagName === 'VIDEO' ? box(v) : v.getBoundingClientRect();
+                  if (!r) { b.style.display = 'none'; return; }
                   b.style.display = 'block';
                   b.style.top = Math.max(r.top + 10, 10) + 'px';
                   b.style.left = Math.max(Math.min(r.right, innerWidth) - b.offsetWidth - 10, 10) + 'px';
                 });
                 btns.forEach(function(b, v) { if (!v.isConnected) { b.remove(); btns.delete(v); } });
               }
-              setInterval(place, 600);
+              setInterval(scan, 800);
               addEventListener('scroll', place, { passive: true, capture: true });
               addEventListener('resize', place);
             })();

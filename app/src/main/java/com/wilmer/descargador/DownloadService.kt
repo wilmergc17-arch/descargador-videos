@@ -144,7 +144,7 @@ class DownloadService : Service() {
             if (referer == null && !audioOnly && XApi.handles(url)) add("X" to { XApi.download(url, dir, onProgress); Unit })
             if (referer == null && !audioOnly && OkRuApi.handles(url)) add("Ok.ru" to {
                 try {
-                    OkRuApi.download(url, dir, onProgress)
+                    OkRuApi.download(url, dir, onProgress, if (audioOnly) 0 else fmt.height)
                 } catch (e: OkRuApi.HlsOnly) {
                     // Solo hay stream HLS: yt-dlp lo baja y une con ffmpeg.
                     runYtDlp(e.url, false, "https://ok.ru/", dir, jobId, onProgress, fmt = fmt)

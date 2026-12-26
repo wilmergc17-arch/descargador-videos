@@ -19,7 +19,30 @@ object OkRuApi {
     }
 
     /** Devuelve los archivos bajados, o lanza [HlsOnly] con el enlace m3u8 si no hay mp4 directo. */
-    fun download(url: String, dir: File, onProgress: (Int) -> Unit): List<File> {
+    /** Calidades (alto en píxeles) disponibles sin bajar nada, de mayor a menor. Vacío si no se encontraron. */
+    fun qualities(url: String): List<Int> {
+        val id = ID.find(url)?.groupValues?.get(1) ?: return emptyList()
+        val heights = sortedSetOf<Int>(compareByDescending { it })
+        for ((page, ua) in listOf("https://ok.ru/videoembed/$id" to Http.DESKTOP_UA, "https://m.ok.ru/video/$id" to Http.UA)) {
+            try {
+                val headers = mutableMapOf("User-Agent" to ua, "Accept-Language" to "es,en;q=0.8")
+                Cookies.header(page)?.let { headers["Cookie"] = it }
+                val html = clean(Http.get(page, headers))
+                // En el JSON del reproductor: {"name":"hd","url":"…type=4…"}; también sirven los type= de los enlaces.
+                Regex(""""name"\s*:\s*"(mobile|lowest|low|sd|hd|full|quad|ultra)"""").findAll(html)
+                    .forEach { m -> NAME_HEIGHT[m.groupValues[1]]?.let { heights += it } }
+                CDN_URL.findAll(html).forEach { m -> heightOfType(quality(m.value))?.let { heights += it } }
+                if (heights.isNotEmpty()) break
+            } catch (e: InterruptedException) {
+                throw e
+            } catch (_: Exception) {
+            }
+        }
+        return heights.toList()
+    }
+
+    /** [maxHeight] > 0: la mejor calidad que no pase de esa altura (si no hay ninguna, la más baja). */
+    fun download(url: String, dir: File, onProgress: (Int) -> Unit, maxHeight: Int = 0): List<File> {
         val id = ID.find(url)?.groupValues?.get(1) ?: throw IOException("Ok.ru: enlace sin id de video")
         val pages = listOf(
             "https://ok.ru/videoembed/$id" to Http.DESKTOP_UA,
@@ -54,7 +77,8 @@ object OkRuApi {
                         hls = hls ?: Regex(""""(?:hlsManifestUrl|ondemandHls)"\s*:\s*"([^"]+)"""").find(metaHtml)?.groupValues?.get(1)
                     }
                 }
-                val best = direct.maxByOrNull { quality(it) }
+                val fits = if (maxHeight > 0) direct.filter { (heightOfType(quality(it)) ?: 0) <= maxHeight } else direct
+                val best = fits.maxByOrNull { quality(it) } ?: direct.minByOrNull { quality(it) }
                 if (best != null) {
                     val title = Regex("""<title>([^<]*)</title>""").find(html)?.groupValues?.get(1)
                     val file = File(dir, "${Http.safeName(title ?: "", "Ok.ru")} [$id].mp4")
@@ -84,7 +108,14 @@ object OkRuApi {
         .replace("\\\\/", "/").replace("\\/", "/")
         .replace("\\\"", "\"").replace("\\\\", "\\")
 
+    private val NAME_HEIGHT = mapOf(
+        "mobile" to 144, "lowest" to 240, "low" to 360, "sd" to 480, "hd" to 720, "full" to 1080, "quad" to 1440, "ultra" to 2160,
+    )
+
+    /** type= del CDN de Ok.ru: 0 = 144p, 1 = 240p, 2 = 360p, 3 = 480p, 4 = 720p, 5 = 1080p, 6 = 1440p, 7 = 4K. */
+    fun heightOfType(type: Int): Int? = listOf(144, 240, 360, 480, 720, 1080, 1440, 2160).getOrNull(type)
+
     /** En el CDN de Ok.ru, type=0 es la peor calidad y números mayores son mejores. */
-    private fun quality(url: String) =
+    fun quality(url: String) =
         Regex("""[?&]type=(\d+)""").find(url)?.groupValues?.get(1)?.toIntOrNull() ?: -1
 }
