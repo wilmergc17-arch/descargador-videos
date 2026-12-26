@@ -57,6 +57,7 @@ class BrowserActivity : AppCompatActivity() {
     private lateinit var fabBox: FrameLayout
     private lateinit var badge: TextView
     private val media = LinkedHashSet<String>()
+    private lateinit var popups: WebPopups
 
     private val analyzer = Executors.newSingleThreadExecutor()
     private val analyses = ConcurrentHashMap<String, Analysis>()
@@ -86,7 +87,6 @@ class BrowserActivity : AppCompatActivity() {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.mediaPlaybackRequiresUserGesture = false
-            settings.setSupportMultipleWindows(false)
             addJavascriptInterface(Bridge(), "Descargador")
             webViewClient = Client()
         }
@@ -130,6 +130,8 @@ class BrowserActivity : AppCompatActivity() {
                 setMargins(dp(12), dp(12), dp(12), dp(24))
             })
         }
+        popups = WebPopups(this, page)
+        popups.attach(web)
 
         setContentView(LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -464,7 +466,8 @@ class BrowserActivity : AppCompatActivity() {
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
             // Evita que anuncios o la propia red abran otras apps o la Play Store.
             val scheme = request.url.scheme
-            return (scheme != "http" && scheme != "https") || Links.isAppStore(request.url.toString())
+            return (scheme != "http" && scheme != "https") || Links.isAppStore(request.url.toString()) ||
+                popups.blocked(request)
         }
 
         override fun onPageFinished(view: WebView, url: String) {
@@ -480,10 +483,18 @@ class BrowserActivity : AppCompatActivity() {
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
+        if (popups.back()) return
         if (web.canGoBack()) web.goBack() else super.onBackPressed()
     }
 
+    // Si inició sesión en una página (Ok.ru, Instagram…), yt-dlp usa esa sesión para descargar.
+    override fun onPause() {
+        super.onPause()
+        Cookies.export(this)
+    }
+
     override fun onDestroy() {
+        popups.destroy()
         analyzer.shutdownNow()
         openSheet?.dialog?.dismiss()
         web.destroy()

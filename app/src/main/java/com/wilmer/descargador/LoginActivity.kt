@@ -6,7 +6,6 @@ import android.content.Intent
 import android.os.Bundle
 import android.view.Menu
 import android.view.MenuItem
-import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -16,6 +15,7 @@ import androidx.appcompat.app.AppCompatActivity
 /** Abre la web de la red para iniciar sesión; al salir guarda las cookies para yt-dlp. */
 class LoginActivity : AppCompatActivity() {
     private lateinit var web: WebView
+    private lateinit var popups: WebPopups
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -45,9 +45,11 @@ class LoginActivity : AppCompatActivity() {
                 return !url.startsWith("http") || Links.isAppStore(url)
             }
         }
-        CookieManager.getInstance().setAcceptCookie(true)
-        CookieManager.getInstance().setAcceptThirdPartyCookies(web, true)
-        setContentView(web)
+        val root = android.widget.FrameLayout(this)
+        root.addView(web)
+        popups = WebPopups(this, root)
+        popups.attach(web)
+        setContentView(root)
         web.loadUrl(start)
     }
 
@@ -66,7 +68,13 @@ class LoginActivity : AppCompatActivity() {
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
+        if (popups.back()) return
         if (web.canGoBack()) web.goBack() else super.onBackPressed()
+    }
+
+    override fun onDestroy() {
+        popups.destroy()
+        super.onDestroy()
     }
 
     override fun onPause() {
