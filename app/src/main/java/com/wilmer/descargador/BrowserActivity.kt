@@ -24,6 +24,11 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.EditText
+import com.google.android.material.progressindicator.LinearProgressIndicator
+import androidx.webkit.WebViewFeature
+import androidx.webkit.WebViewCompat
+import android.widget.PopupMenu
+import android.widget.ImageButton
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -58,6 +63,13 @@ class BrowserActivity : AppCompatActivity() {
     private lateinit var badge: TextView
     private val media = LinkedHashSet<String>()
     private lateinit var popups: WebPopups
+    private lateinit var progress: LinearProgressIndicator
+    private lateinit var backBtn: ImageButton
+    private lateinit var fwdBtn: ImageButton
+    private lateinit var reloadBtn: ImageButton
+    private lateinit var lockIcon: ImageView
+    private var loading = false
+    private var desktop = false
 
     private val analyzer = Executors.newSingleThreadExecutor()
     private val analyses = ConcurrentHashMap<String, Analysis>()
@@ -69,16 +81,21 @@ class BrowserActivity : AppCompatActivity() {
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        title = "Navegador"
+        supportActionBar?.hide()
 
         address = EditText(this).apply {
-            hint = "Dirección de la página o búsqueda"
+            hint = "Buscar o escribir dirección"
             setSingleLine()
-            setPadding(dp(14), dp(14), dp(14), dp(14))
+            background = null
+            textSize = 15f
+            setPadding(dp(6), dp(8), dp(12), dp(8))
+            inputType = android.text.InputType.TYPE_TEXT_VARIATION_URI
             imeOptions = EditorInfo.IME_ACTION_GO
+            setSelectAllOnFocus(true)
             setOnEditorActionListener { _, actionId, event ->
                 if (actionId == EditorInfo.IME_ACTION_GO || event?.keyCode == KeyEvent.KEYCODE_ENTER) {
                     load(text.toString())
+                    hideKeyboard()
                     true
                 } else false
             }
@@ -89,6 +106,10 @@ class BrowserActivity : AppCompatActivity() {
             settings.mediaPlaybackRequiresUserGesture = false
             addJavascriptInterface(Bridge(), "Descargador")
             webViewClient = Client()
+        }
+        // El botón «Descargar» encima de cada video corre en la página y en sus iframes (videos incrustados).
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            runCatching { WebViewCompat.addDocumentStartJavaScript(web, SCAN_JS, setOf("*")) }
         }
 
         val accent = ContextCompat.getColor(this, R.color.accent)
@@ -131,11 +152,25 @@ class BrowserActivity : AppCompatActivity() {
             })
         }
         popups = WebPopups(this, page)
-        popups.attach(web)
+        popups.attach(web) { p ->
+            progress.visibility = if (p in 1..99) View.VISIBLE else View.INVISIBLE
+            progress.setProgressCompat(p, true)
+        }
+
+        progress = LinearProgressIndicator(this).apply {
+            isIndeterminate = false
+            max = 100
+            trackThickness = dp(3)
+            setIndicatorColor(accent)
+            trackColor = Color.TRANSPARENT
+            visibility = View.INVISIBLE
+        }
 
         setContentView(LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            addView(address, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            setBackgroundColor(ContextCompat.getColor(context, R.color.bg))
+            addView(toolbar(), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            addView(progress, LinearLayout.LayoutParams(MATCH_PARENT, dp(3)))
             addView(page, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
         })
 
@@ -143,6 +178,99 @@ class BrowserActivity : AppCompatActivity() {
     }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    /** Barra de navegador: atrás, adelante, dirección con candado, recargar/detener y menú. */
+    private fun toolbar(): View {
+        fun iconButton(icon: Int, desc: String, onClick: (View) -> Unit) = ImageButton(this).apply {
+            setImageResource(icon)
+            contentDescription = desc
+            imageTintList = ColorStateList.valueOf(ContextCompat.getColor(context, R.color.text))
+            val ripple = TypedValue()
+            context.theme.resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, ripple, true)
+            setBackgroundResource(ripple.resourceId)
+            setOnClickListener(onClick)
+        }
+        backBtn = iconButton(R.drawable.ic_arrow_back, "Atrás") { if (web.canGoBack()) web.goBack() }
+        fwdBtn = iconButton(R.drawable.ic_arrow_forward, "Adelante") { if (web.canGoForward()) web.goForward() }
+        reloadBtn = iconButton(R.drawable.ic_refresh, "Recargar") { if (loading) web.stopLoading() else web.reload() }
+        val more = iconButton(R.drawable.ic_more_vert, "Más opciones") { showMenu(it) }
+        lockIcon = ImageView(this).apply {
+            setImageResource(R.drawable.ic_lock)
+            imageTintList = ColorStateList.valueOf(ContextCompat.getColor(context, R.color.text_secondary))
+        }
+        val pill = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), 0, dp(4), 0)
+            background = GradientDrawable().apply {
+                cornerRadius = dp(22).toFloat()
+                setColor(ContextCompat.getColor(context, R.color.field))
+                setStroke(dp(1), ContextCompat.getColor(context, R.color.border))
+            }
+            addView(lockIcon, LinearLayout.LayoutParams(dp(16), dp(16)))
+            addView(address, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        }
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(4), dp(6), dp(4), dp(6))
+            val size = LinearLayout.LayoutParams(dp(40), dp(44))
+            addView(backBtn, size)
+            addView(fwdBtn, LinearLayout.LayoutParams(size))
+            addView(pill, LinearLayout.LayoutParams(0, dp(44), 1f).apply { setMargins(dp(4), 0, dp(4), 0) })
+            addView(reloadBtn, LinearLayout.LayoutParams(size))
+            addView(more, LinearLayout.LayoutParams(size))
+        }.also { updateNav() }
+    }
+
+    private fun updateNav() {
+        if (!::backBtn.isInitialized) return
+        backBtn.alpha = if (web.canGoBack()) 1f else 0.35f
+        fwdBtn.alpha = if (web.canGoForward()) 1f else 0.35f
+        reloadBtn.setImageResource(if (loading) R.drawable.ic_close else R.drawable.ic_refresh)
+        reloadBtn.contentDescription = if (loading) "Detener" else "Recargar"
+        lockIcon.visibility = if (web.url?.startsWith("https://") == true) View.VISIBLE else View.GONE
+    }
+
+    private fun showMenu(anchor: View) {
+        val menu = PopupMenu(this, anchor)
+        menu.menu.add(0, 1, 0, "Inicio")
+        menu.menu.add(0, 2, 1, "Descargar de esta página")
+        menu.menu.add(0, 3, 2, "Copiar enlace")
+        menu.menu.add(0, 4, 3, "Compartir enlace")
+        menu.menu.add(0, 5, 4, "Abrir en otro navegador")
+        menu.menu.add(0, 6, 5, "Versión de escritorio").apply { isCheckable = true; isChecked = desktop }
+        menu.setOnMenuItemClickListener { item ->
+            val url = web.url.orEmpty()
+            when (item.itemId) {
+                1 -> load("https://www.google.com")
+                2 -> showSheet()
+                3 -> {
+                    val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                    cm.setPrimaryClip(android.content.ClipData.newPlainText("enlace", url))
+                    Toast.makeText(this, "Enlace copiado", Toast.LENGTH_SHORT).show()
+                }
+                4 -> startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, url), null))
+                5 -> runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                6 -> {
+                    desktop = !desktop
+                    web.settings.userAgentString = if (desktop) DESKTOP_UA else null
+                    web.settings.useWideViewPort = desktop
+                    web.settings.loadWithOverviewMode = desktop
+                    web.reload()
+                }
+            }
+            true
+        }
+        menu.show()
+    }
+
+    private fun hideKeyboard() {
+        address.clearFocus()
+        (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager)
+            .hideSoftInputFromWindow(address.windowToken, 0)
+        web.requestFocus()
+    }
 
     private fun load(input: String) {
         val text = input.trim()
@@ -153,7 +281,7 @@ class BrowserActivity : AppCompatActivity() {
         }
         address.setText(url)
         // TikTok manda a la Play Store a los navegadores de móvil; como escritorio muestra el video.
-        web.settings.userAgentString = if (Uri.parse(url).host?.contains("tiktok") == true) DESKTOP_UA else null
+        web.settings.userAgentString = if (desktop || Uri.parse(url).host?.contains("tiktok") == true) DESKTOP_UA else null
         web.loadUrl(url)
     }
 
@@ -232,8 +360,11 @@ class BrowserActivity : AppCompatActivity() {
 
     private class Quality(val height: Int, val bytes: Long, val ext: String, val fps: Int)
 
-    private fun showSheet() {
-        val pageUrl = web.url ?: address.text.toString()
+    /** [frameUrl]: página del video cuando el botón se tocó dentro de un video incrustado (iframe). */
+    private fun showSheet(frameUrl: String? = null, videoSrc: String? = null) {
+        openSheet?.dialog?.dismiss()
+        val pageUrl = frameUrl?.takeIf { it.startsWith("http") } ?: web.url ?: address.text.toString()
+        videoSrc?.let { addMedia(it) }
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(0, dp(8), 0, dp(24))
@@ -470,15 +601,37 @@ class BrowserActivity : AppCompatActivity() {
                 popups.blocked(request)
         }
 
+        override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
+            loading = true
+            if (!address.hasFocus()) address.setText(url)
+            updateNav()
+        }
+
         override fun onPageFinished(view: WebView, url: String) {
-            address.setText(url)
+            loading = false
+            if (!address.hasFocus()) address.setText(url)
+            updateNav()
             view.evaluateJavascript(SCAN_JS, null)
+        }
+
+        override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
+            if (!address.hasFocus()) address.setText(url)
+            updateNav()
         }
     }
 
     private inner class Bridge {
         @JavascriptInterface
         fun found(url: String) = addMedia(url)
+
+        /** Tocó el botón «Descargar» encima de un video. [pageUrl] es la página (o el iframe) donde está. */
+        @JavascriptInterface
+        fun openFor(videoSrc: String, pageUrl: String) = runOnUiThread {
+            if (isFinishing) return@runOnUiThread
+            // Dentro de un iframe la dirección del iframe es la página real del video (p. ej. ok.ru/videoembed/…).
+            val frame = pageUrl.takeIf { it != web.url && it.startsWith("http") }
+            showSheet(frame, videoSrc.takeIf { it.startsWith("http") })
+        }
     }
 
     @Deprecated("Deprecated in Java")
@@ -517,16 +670,49 @@ class BrowserActivity : AppCompatActivity() {
             url.startsWith("http") && !url.contains(".m4s", true) &&
                 (MEDIA.containsMatchIn(url) || CDN_VIDEO.containsMatchIn(url))
 
-        // Revisa cada 2 segundos las etiquetas <video> de la página por si el video no pasa por la red de forma visible.
+        // Pone un botón «Descargar» flotando sobre la esquina de cada video visible (como IDM) y avisa
+        // a la app de los videos que encuentre. Corre en la página y en cada iframe.
         private const val SCAN_JS = """
             (function() {
-              if (window.__descargador) return; window.__descargador = true;
-              setInterval(function() {
-                document.querySelectorAll('video, video source').forEach(function(v) {
-                  var s = v.currentSrc || v.src;
-                  if (s && s.indexOf('http') === 0) Descargador.found(s);
+              if (window.__bajalo) return; window.__bajalo = true;
+              var btns = new Map();
+              function src(v) { var s = v.currentSrc || v.src || ''; return s.indexOf('http') === 0 ? s : ''; }
+              function make(v) {
+                var b = document.createElement('div');
+                b.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" style="vertical-align:-3px;margin-right:6px"><path fill="#fff" d="M5,20h14v-2H5V20zM19,9h-4V3H9v6H5l7,7L19,9z"/></svg>Descargar';
+                b.style.cssText = 'position:fixed;z-index:2147483647;display:none;background:#E53935;color:#fff;' +
+                  'font:600 14px/1 Roboto,Arial,sans-serif;padding:9px 14px;border-radius:20px;letter-spacing:0;' +
+                  'box-shadow:0 2px 10px rgba(0,0,0,.4);border:2px solid rgba(255,255,255,.9);cursor:pointer;' +
+                  '-webkit-tap-highlight-color:transparent;user-select:none;-webkit-user-select:none;';
+                var stop = function(e) { e.stopPropagation(); e.stopImmediatePropagation(); };
+                b.addEventListener('touchstart', stop, true);
+                b.addEventListener('mousedown', stop, true);
+                b.addEventListener('click', function(e) {
+                  e.preventDefault(); stop(e);
+                  try { Descargador.openFor(src(v), location.href); } catch (x) {}
+                }, true);
+                return b;
+              }
+              function place() {
+                var root = document.fullscreenElement || document.webkitFullscreenElement || document.body || document.documentElement;
+                document.querySelectorAll('video').forEach(function(v) {
+                  var b = btns.get(v);
+                  if (!b) { b = make(v); btns.set(v, b); }
+                  if (b.parentNode !== root) root.appendChild(b);
+                  var s = src(v); if (s) { try { Descargador.found(s); } catch (x) {} }
+                  var r = v.getBoundingClientRect();
+                  var visible = r.width >= 120 && r.height >= 68 && r.bottom > 40 && r.top < innerHeight - 40 &&
+                    r.right > 0 && r.left < innerWidth && getComputedStyle(v).visibility !== 'hidden';
+                  if (!visible) { b.style.display = 'none'; return; }
+                  b.style.display = 'block';
+                  b.style.top = Math.max(r.top + 10, 10) + 'px';
+                  b.style.left = Math.max(Math.min(r.right, innerWidth) - b.offsetWidth - 10, 10) + 'px';
                 });
-              }, 2000);
+                btns.forEach(function(b, v) { if (!v.isConnected) { b.remove(); btns.delete(v); } });
+              }
+              setInterval(place, 600);
+              addEventListener('scroll', place, { passive: true, capture: true });
+              addEventListener('resize', place);
             })();
         """
 

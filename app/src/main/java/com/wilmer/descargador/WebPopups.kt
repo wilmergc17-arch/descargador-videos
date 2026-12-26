@@ -21,12 +21,12 @@ class WebPopups(private val activity: Activity, private val container: FrameLayo
     private val popups = ArrayList<WebView>()
 
     @SuppressLint("SetJavaScriptEnabled")
-    fun attach(web: WebView) {
+    fun attach(web: WebView, onProgress: ((Int) -> Unit)? = null) {
         web.settings.setSupportMultipleWindows(true)
         web.settings.javaScriptCanOpenWindowsAutomatically = true
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, true)
-        web.webChromeClient = Chrome()
+        web.webChromeClient = Chrome(onProgress)
     }
 
     /** Atrás: primero dentro de la ventana emergente, luego la cierra. Devuelve false si no había ninguna. */
@@ -46,7 +46,11 @@ class WebPopups(private val activity: Activity, private val container: FrameLayo
         popup.destroy()
     }
 
-    private inner class Chrome : WebChromeClient() {
+    private inner class Chrome(private val onProgress: ((Int) -> Unit)?) : WebChromeClient() {
+        override fun onProgressChanged(view: WebView, newProgress: Int) {
+            onProgress?.invoke(newProgress)
+        }
+
         @SuppressLint("SetJavaScriptEnabled")
         override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message): Boolean {
             val popup = WebView(activity).apply {

@@ -53,8 +53,15 @@ adb shell cmd uimode night no
 adb shell am force-stop $PKG
 adb shell am start -n $PKG/.MainActivity
 sleep 6
+tap "Enlace o nombre de una canción"
+adb shell input text "https://www.w3schools.com/html/html5_video.asp"
+adb shell input keyevent KEYCODE_ESCAPE
 tap "Buscar video en cualquier página"
-shot "8-navegador" 12
+shot "8-navegador" 15
+adb shell input swipe 540 1500 540 1000 300
+shot "8b-boton-sobre-video" 3
+tap "Más opciones"; shot "8c-menu" 2
+adb shell input keyevent KEYCODE_BACK; sleep 1
 tap "Descargar de esta página"
 shot "9-formatos-cargando" 2
 shot "9b-formatos" 40
