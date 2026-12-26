@@ -24,7 +24,8 @@ xml = open('/tmp/ui.xml', encoding='utf-8').read()
 for m in re.finditer(r'<node [^>]*>', xml):
     n = m.group(0)
     t = re.search(r' text="([^"]*)"', n)
-    if t and t.group(1) == sys.argv[1]:
+    d = re.search(r' content-desc="([^"]*)"', n)
+    if (t and t.group(1) == sys.argv[1]) or (d and d.group(1) == sys.argv[1]):
         b = list(map(int, re.findall(r'\d+', re.search(r'bounds="([^"]*)"', n).group(1))))
         print((b[0] + b[2]) // 2, (b[1] + b[3]) // 2)
         break
@@ -46,6 +47,17 @@ for mode in no yes; do
   tap "Ajustes"; shot "5-ajustes-$mode"
   adb shell input swipe 540 1800 540 600 300; shot "5b-ajustes-abajo-$mode" 2
 done
+
+# Navegador con el botón flotante y la hoja de formatos.
+adb shell cmd uimode night no
+adb shell am force-stop $PKG
+adb shell am start -n $PKG/.MainActivity
+sleep 6
+tap "Buscar video en cualquier página"
+shot "8-navegador" 12
+tap "Descargar de esta página"
+shot "9-formatos-cargando" 2
+shot "9b-formatos" 40
 
 # Búsqueda real de una canción por nombre (motor yt-dlp dentro del teléfono).
 adb shell cmd uimode night no

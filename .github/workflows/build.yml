@@ -26,17 +26,17 @@ jobs:
         run: ./gradlew assembleRelease --stacktrace
 
       - name: Renombrar APK
-        run: cp app/build/outputs/apk/release/app-release.apk DescargarVideo.apk
+        run: cp app/build/outputs/apk/release/app-release.apk Bajalo.apk
 
       - uses: actions/upload-artifact@v4
         with:
-          name: DescargarVideo
-          path: DescargarVideo.apk
+          name: Bajalo
+          path: Bajalo.apk
 
       # Publica el APK como "release" para descargarlo directo desde el teléfono.
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: v1.0.${{ github.run_number }}
-          name: Descargar Video 1.0.${{ github.run_number }}
-          files: DescargarVideo.apk
+          name: Bájalo 1.0.${{ github.run_number }}
+          files: Bajalo.apk
           make_latest: true

@@ -20,12 +20,15 @@ object CobaltApi {
     private const val CACHE_MS = 24 * 60 * 60 * 1000L
     private const val MAX_TRIES = 6
 
-    fun download(context: Context, url: String, audioOnly: Boolean, dir: File, onProgress: (Int) -> Unit): List<File> {
+    fun download(
+        context: Context, url: String, audioOnly: Boolean, dir: File, onProgress: (Int) -> Unit,
+        height: Int = 0, audioFormat: String = "mp3",
+    ): List<File> {
         val instances = instances(context)
         var lastError: Exception? = null
         for (api in instances.take(MAX_TRIES)) {
             try {
-                return downloadFrom(api, url, audioOnly, dir, onProgress)
+                return downloadFrom(api, url, audioOnly, dir, onProgress, height, audioFormat)
             } catch (e: Exception) {
                 lastError = e
                 dir.listFiles()?.forEach { it.delete() }
@@ -34,21 +37,23 @@ object CobaltApi {
         throw IOException("Servidores de respaldo: ${lastError?.message}")
     }
 
-    private fun downloadFrom(api: String, url: String, audioOnly: Boolean, dir: File, onProgress: (Int) -> Unit): List<File> {
+    private fun downloadFrom(
+        api: String, url: String, audioOnly: Boolean, dir: File, onProgress: (Int) -> Unit, height: Int, audioFormat: String,
+    ): List<File> {
         val body = JSONObject()
             .put("url", url)
-            .put("videoQuality", "1080")
+            .put("videoQuality", if (height > 0) height.toString() else "1080")
             .put("youtubeVideoCodec", "h264")
             .put("filenameStyle", "basic")
             .put("downloadMode", if (audioOnly) "audio" else "auto")
-            .put("audioFormat", "mp3")
+            .put("audioFormat", audioFormat)
         val res = JSONObject(Http.postJson(api, body.toString()))
         return when (res.optString("status")) {
             "tunnel", "redirect" -> {
                 val fileUrl = res.getString("url")
-                val name = res.optString("filename").ifBlank { "video.${if (audioOnly) "mp3" else "mp4"}" }
+                val name = res.optString("filename").ifBlank { "video.${if (audioOnly) audioFormat else "mp4"}" }
                 val file = File(dir, Http.safeName(name.substringBeforeLast('.'), "video") + "." +
-                        name.substringAfterLast('.', if (audioOnly) "mp3" else "mp4"))
+                        name.substringAfterLast('.', if (audioOnly) audioFormat else "mp4"))
                 Http.save(fileUrl, file, onProgress)
                 listOf(file)
             }

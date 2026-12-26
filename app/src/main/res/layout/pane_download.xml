@@ -29,7 +29,7 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="Descargar Video"
+                    android:text="@string/app_name"
                     android:textAppearance="@style/TextAppearance.Material3.HeadlineSmall"
                     android:textColor="#FFFFFF"
                     android:textStyle="bold" />
@@ -39,7 +39,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="4dp"
                     android:alpha="0.9"
-                    android:text="Comparte un video desde cualquier app y elige «Descargar video», o pégalo aquí."
+                    android:text="Comparte un video desde cualquier app y elige «Bájalo», o pégalo aquí."
                     android:textColor="#FFFFFF"
                     android:textSize="14sp" />
             </LinearLayout>
@@ -246,7 +246,7 @@
                         style="@style/Text.Small"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="Abre la página, dale play y descarga el video que se detecte." />
+                        android:text="Abre la página y toca el botón flotante para elegir la calidad o bajarlo en MP3." />
                 </LinearLayout>
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>

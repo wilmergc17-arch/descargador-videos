@@ -80,6 +80,7 @@ class DownloadService : Service() {
         val referer = intent.getStringExtra(EXTRA_REFERER)
         val songId = intent.getLongExtra(EXTRA_SONG, -1)
         val folder = intent.getStringExtra(EXTRA_FOLDER)
+        val fmt = Formato(intent.getIntExtra(EXTRA_HEIGHT, 0), intent.getStringExtra(EXTRA_AUDIO_FORMAT) ?: "mp3")
         val gen = listGen.get()
         pending.incrementAndGet()
         executor.execute {
@@ -87,12 +88,12 @@ class DownloadService : Service() {
             cancelled = false
             try {
                 if (songId < 0) {
-                    download(url, audioOnly, referer, -1, null)
+                    download(url, audioOnly, referer, -1, null, fmt)
                 } else if (gen != listGen.get()) {
                     SongList.update(songId) { it.state = SongState.FOUND; it.progress = -1 }
                 } else {
                     currentSong = songId
-                    download(url, audioOnly, null, songId, folder)
+                    download(url, audioOnly, null, songId, folder, fmt)
                     currentSong = -1
                     // Una pausa corta entre canciones para que YouTube no lo tome por un robot.
                     if (pending.get() > 1 && gen == listGen.get()) Thread.sleep(1500L + (Math.random() * 2000).toLong())
@@ -116,7 +117,9 @@ class DownloadService : Service() {
         super.onDestroy()
     }
 
-    private fun download(sharedUrl: String, audioOnly: Boolean, referer: String?, songId: Long, folder: String?) {
+    private fun download(
+        sharedUrl: String, audioOnly: Boolean, referer: String?, songId: Long, folder: String?, fmt: Formato = Formato(),
+    ) {
         val song = songId >= 0
         val label = if (song) SongList.get(songId)?.let { it.title.ifBlank { it.query } } else null
         if (song) SongList.update(songId) { it.state = SongState.DOWNLOADING; it.progress = -1; it.detail = "" }
@@ -144,13 +147,13 @@ class DownloadService : Service() {
                     OkRuApi.download(url, dir, onProgress)
                 } catch (e: OkRuApi.HlsOnly) {
                     // Solo hay stream HLS: yt-dlp lo baja y une con ffmpeg.
-                    runYtDlp(e.url, false, "https://ok.ru/", dir, jobId, onProgress)
+                    runYtDlp(e.url, false, "https://ok.ru/", dir, jobId, onProgress, fmt = fmt)
                 }
                 Unit
             })
             add("yt-dlp" to {
                 try {
-                    runYtDlp(url, audioOnly, referer, dir, jobId, onProgress)
+                    runYtDlp(url, audioOnly, referer, dir, jobId, onProgress, fmt = fmt)
                 } catch (e: Exception) {
                     tikTokFromYtDlp = TikTokApi.urlFromYtDlpError(e.message)
                     ytDlpError = e.message
@@ -161,7 +164,7 @@ class DownloadService : Service() {
             // YouTube a veces pide "confirma que no eres un robot": se prueba con otros clientes de YouTube.
             if (isYouTube(url)) add("yt-dlp (otro cliente)" to {
                 if (!isBotBlock(ytDlpError)) throw java.io.IOException("no aplica")
-                runYtDlp(url, audioOnly, referer, dir, jobId, onProgress, ALT_CLIENTS)
+                runYtDlp(url, audioOnly, referer, dir, jobId, onProgress, ALT_CLIENTS, fmt)
                 Unit
             })
             // Si yt-dlp reconoció un TikTok que no se detectó por el enlace, se prueba la API sin cuenta con su id.
@@ -171,7 +174,7 @@ class DownloadService : Service() {
                 Unit
             })
             if (referer == null) {
-                add("respaldo" to { CobaltApi.download(this@DownloadService, url, audioOnly, dir, onProgress); Unit })
+                add("respaldo" to { CobaltApi.download(this@DownloadService, url, audioOnly, dir, onProgress, fmt.height, fmt.audio); Unit })
             } else {
                 add("directa" to {
                     val name = Http.safeName(Uri.parse(url).lastPathSegment?.substringBeforeLast('.') ?: "", "video")
@@ -182,9 +185,10 @@ class DownloadService : Service() {
         }
 
         val log = StringBuilder()
-        log.append("Descargar Video ${BuildConfig.VERSION_NAME} · Android ${Build.VERSION.RELEASE}\n")
+        log.append("${getString(R.string.app_name)} ${BuildConfig.VERSION_NAME} · Android ${Build.VERSION.RELEASE}\n")
         log.append("Compartido: $sharedUrl\n")
         log.append("Enlace usado: $url\n")
+        log.append("Formato: ${if (audioOnly) fmt.audio.uppercase() else if (fmt.height > 0) "${fmt.height}p" else "mejor calidad"}\n")
         log.append("Métodos: ${methods.joinToString { it.first }}\n\n")
 
         try {
@@ -285,7 +289,7 @@ class DownloadService : Service() {
 
     private fun runYtDlp(
         url: String, audioOnly: Boolean, referer: String?, dir: File, jobId: String, onProgress: (Int) -> Unit,
-        extractorArgs: String? = null,
+        extractorArgs: String? = null, fmt: Formato = Formato(),
     ) {
         Engine.ensureReady(this)
         Engine.updateIfStale(this)
@@ -297,9 +301,10 @@ class DownloadService : Service() {
             addOption("--windows-filenames")
             if (audioOnly) {
                 addOption("-x")
-                addOption("--audio-format", "mp3")
+                addOption("--audio-format", fmt.audio)
+                addOption("--audio-quality", "0")
             } else {
-                addOption("-f", VIDEO_FORMAT)
+                addOption("-f", videoFormat(fmt.height))
                 addOption("--merge-output-format", "mp4")
             }
             if (referer != null) {
@@ -337,7 +342,7 @@ class DownloadService : Service() {
         NotificationCompat.Builder(this, App.CHANNEL_PROGRESS)
             .setSmallIcon(R.drawable.ic_stat_download)
             .setContentTitle(
-                (label ?: "Descargar Video").take(60) +
+                (label ?: getString(R.string.app_name)).take(60) +
                     pending.get().let { if (it > 1) " (${it - 1} en cola)" else "" }
             )
             .setContentText(if (percent >= 0) "$text $percent%" else text)
@@ -407,6 +412,8 @@ class DownloadService : Service() {
         private const val EXTRA_REFERER = "referer"
         private const val EXTRA_SONG = "cancion"
         private const val EXTRA_FOLDER = "carpeta"
+        private const val EXTRA_HEIGHT = "altura"
+        private const val EXTRA_AUDIO_FORMAT = "formato_audio"
         private const val ACTION_CANCEL = "cancelar"
         private const val ACTION_CANCEL_LIST = "cancelar_lista"
         private const val ALT_CLIENTS = "youtube:player_client=tv,web_safari,mweb"
@@ -415,14 +422,23 @@ class DownloadService : Service() {
         private const val VIDEO_FORMAT =
             "bv*[vcodec^=avc]+ba[ext=m4a]/bv*[vcodec^=avc]+ba/b[ext=mp4]/bv*+ba/b"
 
+        /** Con [height] > 0 limita la resolución (720 = hasta 720p); si no existe esa, la más cercana por debajo. */
+        fun videoFormat(height: Int): String {
+            if (height <= 0) return VIDEO_FORMAT
+            val h = "[height<=$height]"
+            return "bv*$h[vcodec^=avc]+ba[ext=m4a]/bv*$h[vcodec^=avc]+ba/b$h[ext=mp4]/bv*$h+ba/b$h/$VIDEO_FORMAT"
+        }
+
         /** [referer] se usa para enlaces de video sacados de una página en el navegador de la app. */
-        fun start(context: Context, url: String, audioOnly: Boolean, referer: String? = null) {
+        fun start(context: Context, url: String, audioOnly: Boolean, referer: String? = null, format: Formato = Formato()) {
             ContextCompat.startForegroundService(
                 context,
                 Intent(context, DownloadService::class.java)
                     .putExtra(EXTRA_URL, url)
                     .putExtra(EXTRA_AUDIO, audioOnly)
                     .putExtra(EXTRA_REFERER, referer)
+                    .putExtra(EXTRA_HEIGHT, format.height)
+                    .putExtra(EXTRA_AUDIO_FORMAT, format.audio)
             )
         }
 
@@ -446,3 +462,6 @@ class DownloadService : Service() {
         }
     }
 }
+
+/** Formato elegido en el botón flotante del navegador: [height] 0 = mejor calidad; [audio] "mp3" o "m4a". */
+data class Formato(val height: Int = 0, val audio: String = "mp3")

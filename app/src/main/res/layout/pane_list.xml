@@ -129,7 +129,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="6dp"
                 android:gravity="center"
-                android:text="Importa un Excel (.xlsx) o CSV con una canción por fila. Si tiene columnas «Canción» y «Artista» se usan las dos. Cada canción se busca sola en YouTube y se elige la versión original.\n\nTambién puedes compartir el Excel desde WhatsApp o Archivos y elegir «Descargar Video»." />
+                android:text="Importa un Excel (.xlsx) o CSV con una canción por fila. Si tiene columnas «Canción» y «Artista» se usan las dos. Cada canción se busca sola en YouTube y se elige la versión original.\n\nTambién puedes compartir el Excel desde WhatsApp o Archivos y elegir «Bájalo»." />
         </LinearLayout>
     </FrameLayout>
 
