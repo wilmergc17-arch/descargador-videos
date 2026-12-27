@@ -31,7 +31,7 @@ object OkRuApi {
                 // En el JSON del reproductor: {"name":"hd","url":"…type=4…"}; también sirven los type= de los enlaces.
                 Regex(""""name"\s*:\s*"(mobile|lowest|low|sd|hd|full|quad|ultra)"""").findAll(html)
                     .forEach { m -> NAME_HEIGHT[m.groupValues[1]]?.let { heights += it } }
-                CDN_URL.findAll(html).forEach { m -> heightOfType(quality(m.value))?.let { heights += it } }
+                CDN_URL.findAll(html).filter { isVideoUrl(it.value) }.forEach { m -> heightOfType(quality(m.value))?.let { heights += it } }
                 if (heights.isNotEmpty()) break
             } catch (e: InterruptedException) {
                 throw e
@@ -61,10 +61,7 @@ object OkRuApi {
                 hls = hls ?: urls.firstOrNull { it.contains(".m3u8") }
                     ?: Regex(""""(?:hlsManifestUrl|ondemandHls|hlsMasterPlaylistUrl)"\s*:\s*"([^"]+)"""").find(html)?.groupValues?.get(1)
                 // Videos: servidores vdNN.okcdn.ru / vdNN.mycdn.me (las imágenes vienen de otros servidores).
-                val direct = urls.filter { u ->
-                    !u.contains(".m3u8") && !u.contains(".mpd") &&
-                        (u.contains("type=") || Regex("""^https://vd[0-9a-z-]*\.""").containsMatchIn(u))
-                }.toMutableList()
+                val direct = urls.filter { isVideoUrl(it) }.toMutableList()
                 // Versión móvil: el video se sirve por un enlace de redirección de m.ok.ru.
                 Regex("""https://m\.ok\.ru/dk\?st\.cmd=moviePlaybackRedirect[^"'\s<>]+""").findAll(html)
                     .forEach { direct += it.value }
@@ -72,19 +69,30 @@ object OkRuApi {
                 if (direct.isEmpty()) {
                     Regex(""""metadataUrl"\s*:\s*"([^"]+)"""").find(html)?.groupValues?.get(1)?.let { meta ->
                         val metaHtml = clean(Http.postForm(if (meta.startsWith("http")) meta else "https://ok.ru$meta", ""))
-                        CDN_URL.findAll(metaHtml).map { it.value }.filter { it.contains("type=") || it.contains("vd") }
-                            .forEach { direct += it }
+                        CDN_URL.findAll(metaHtml).map { it.value }.filter { isVideoUrl(it) }.forEach { direct += it }
                         hls = hls ?: Regex(""""(?:hlsManifestUrl|ondemandHls)"\s*:\s*"([^"]+)"""").find(metaHtml)?.groupValues?.get(1)
                     }
                 }
-                val fits = if (maxHeight > 0) direct.filter { (heightOfType(quality(it)) ?: 0) <= maxHeight } else direct
-                val best = fits.maxByOrNull { quality(it) } ?: direct.minByOrNull { quality(it) }
-                if (best != null) {
-                    val title = Regex("""<title>([^<]*)</title>""").find(html)?.groupValues?.get(1)
+                // De la calidad pedida hacia abajo; si alguna no baja un video de verdad, se prueba la siguiente.
+                val sorted = direct.distinct().sortedByDescending { quality(it) }
+                val fits = if (maxHeight > 0) sorted.filter { (heightOfType(quality(it)) ?: 0) <= maxHeight } else sorted
+                val title = Regex("""<title>([^<]*)</title>""").find(html)?.groupValues?.get(1)
+                    ?.replace(Regex("""^(See video|Смотреть видео|Ver video)\s+""", RegexOption.IGNORE_CASE), "")
+                    ?.replace(Regex("""\s+(on|в|en) OK\.? ?(Video Player)?.*$""", RegexOption.IGNORE_CASE), "")
+                for (candidate in fits.ifEmpty { sorted.takeLast(1) }) {
                     val file = File(dir, "${Http.safeName(title ?: "", "Ok.ru")} [$id].mp4")
-                    Http.save(best, file, onProgress, mapOf("Referer" to "https://ok.ru/", "User-Agent" to ua))
-                    return listOf(file)
+                    try {
+                        Http.save(candidate, file, onProgress, mapOf("Referer" to "https://ok.ru/", "User-Agent" to ua))
+                        if (Http.looksLikeMedia(file)) return listOf(file)
+                        errors += "${heightOfType(quality(candidate)) ?: "?"}p: no era un video (${file.length()} bytes)"
+                    } catch (e: InterruptedException) {
+                        throw e
+                    } catch (e: Exception) {
+                        errors += "${heightOfType(quality(candidate)) ?: "?"}p: ${e.message?.take(60)}"
+                    }
+                    file.delete()
                 }
+                if (sorted.isNotEmpty()) continue
                 val hosts = urls.mapNotNull { Uri.parse(it).host }.distinct().take(3).joinToString()
                 val hint = listOf("заблокирован", "недоступ", "blocked", "unavailable", "private", "Войдите", "login")
                     .firstOrNull { html.contains(it, true) }?.let { ", página dice: $it" } ?: ""
@@ -111,6 +119,18 @@ object OkRuApi {
     private val NAME_HEIGHT = mapOf(
         "mobile" to 144, "lowest" to 240, "low" to 360, "sd" to 480, "hd" to 720, "full" to 1080, "quad" to 1440, "ultra" to 2160,
     )
+
+    /**
+     * Enlaces de video del CDN: servidores vdNN.okcdn.ru / vdNN.mycdn.me con type= de 0 a 7. Las miniaturas
+     * (i.mycdn.me/getVideoPreview?…&type=39) también llevan type= y antes se tomaban por la «mejor calidad».
+     */
+    private fun isVideoUrl(u: String): Boolean {
+        if (u.contains(".m3u8") || u.contains(".mpd") || u.contains("getVideoPreview", true) || u.contains("getImage", true)) return false
+        val host = Uri.parse(u).host?.lowercase() ?: return false
+        if (!Regex("""^vd[0-9a-z-]*\.""").containsMatchIn(host)) return false
+        val type = quality(u)
+        return type in 0..7 || (type == -1 && u.contains("expires="))
+    }
 
     /** type= del CDN de Ok.ru: 0 = 144p, 1 = 240p, 2 = 360p, 3 = 480p, 4 = 720p, 5 = 1080p, 6 = 1440p, 7 = 4K. */
     fun heightOfType(type: Int): Int? = listOf(144, 240, 360, 480, 720, 1080, 1440, 2160).getOrNull(type)

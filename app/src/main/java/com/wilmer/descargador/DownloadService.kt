@@ -199,9 +199,15 @@ class DownloadService : Service() {
                     log.append("▶ $name\n")
                     showProgress(if (errors.isEmpty()) "Descargando…" else "Probando otro método…", -1, label)
                     method()
-                    if (downloadedFiles(dir).isNotEmpty()) {
+                    val got = downloadedFiles(dir)
+                    // Una página de error o una miniatura guardada como .mp4 no cuenta: se prueba el siguiente método.
+                    val bad = got.filterNot { Http.looksLikeMedia(it) }
+                    if (got.isNotEmpty() && bad.isEmpty()) {
                         log.append("✓ $name\n")
                         break
+                    }
+                    if (bad.isNotEmpty()) {
+                        throw java.io.IOException("lo bajado no es un video: " + bad.joinToString { "${it.name.takeLast(30)} (${it.length()} bytes)" })
                     }
                     throw java.io.IOException("terminó sin archivos")
                 } catch (e: YoutubeDL.CanceledException) {

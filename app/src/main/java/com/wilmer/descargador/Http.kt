@@ -59,6 +59,32 @@ object Http {
         }
     }
 
+    /**
+     * true si el archivo parece de verdad un video, audio o imagen (por sus primeros bytes), y no una página
+     * de error o una miniatura guardada con nombre .mp4. Así nunca llega a la galería un archivo que no abre.
+     */
+    fun looksLikeMedia(file: File): Boolean {
+        if (!file.isFile || file.length() < 1024) return false
+        val head = ByteArray(16)
+        val n = file.inputStream().use { it.read(head) }
+        if (n < 12) return false
+        fun at(i: Int, s: String) = s.indices.all { head[i + it] == s[it].code.toByte() }
+        val b0 = head[0].toInt() and 0xFF
+        val b1 = head[1].toInt() and 0xFF
+        val image = file.extension.lowercase() in setOf("jpg", "jpeg", "png", "webp", "gif")
+        return when {
+            at(4, "ftyp") || at(4, "moov") || at(4, "mdat") || at(4, "free") || at(4, "wide") -> true // MP4, MOV, M4A
+            b0 == 0x1A && b1 == 0x45 -> true // WebM / MKV
+            b0 == 0x47 -> true // MPEG-TS
+            at(0, "ID3") || (b0 == 0xFF && (b1 and 0xE0) == 0xE0) -> true // MP3 / AAC
+            at(0, "OggS") || at(0, "fLaC") || at(0, "FLV") -> true
+            at(0, "RIFF") -> image || at(8, "AVI ") || at(8, "WAVE")
+            (b0 == 0xFF && b1 == 0xD8) || at(1, "PNG") || at(0, "GIF8") -> image
+            b0 == '<'.code || b0 == '{'.code || b0 == '['.code -> false // HTML o JSON de error
+            else -> file.length() > 512 * 1024
+        }
+    }
+
     fun save(url: String, dest: File, onProgress: (Int) -> Unit, headers: Map<String, String> = emptyMap()) {
         val conn = open(url, headers)
         try {
