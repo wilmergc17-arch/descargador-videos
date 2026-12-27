@@ -1,0 +1,5 @@
+--------- beginning of crash
+12-27 02:26:44.732  7061  7061 F linker  : CANNOT LINK EXECUTABLE "/system/bin/ndk_translation_program_runner_binfmt_misc_arm64": "/data/data/com.wilmer.descargador/no_backup/youtubedl-android/packages/ffmpeg/usr/lib/libandroid.so" is for EM_AARCH64 (183) instead of EM_X86_64 (62)
+12-27 02:27:43.273  7324  7324 F linker  : CANNOT LINK EXECUTABLE "/system/bin/ndk_translation_program_runner_binfmt_misc_arm64": "/data/data/com.wilmer.descargador/no_backup/youtubedl-android/packages/ffmpeg/usr/lib/libandroid.so" is for EM_AARCH64 (183) instead of EM_X86_64 (62)
+12-27 02:28:02.623  7406  7406 F linker  : CANNOT LINK EXECUTABLE "/system/bin/ndk_translation_program_runner_binfmt_misc_arm64": "/data/data/com.wilmer.descargador/no_backup/youtubedl-android/packages/ffmpeg/usr/lib/libandroid.so" is for EM_AARCH64 (183) instead of EM_X86_64 (62)
+12-27 02:28:03.174  7409  7409 F linker  : CANNOT LINK EXECUTABLE "/system/bin/ndk_translation_program_runner_binfmt_misc_arm64": "/data/data/com.wilmer.descargador/no_backup/youtubedl-android/packages/ffmpeg/usr/lib/libandroid.so" is for EM_AARCH64 (183) instead of EM_X86_64 (62)
